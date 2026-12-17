@@ -2565,10 +2565,11 @@ function dropOrphanCopies(chat, dropped) {   // копии архивов из �
 // План виден пользователю над ответом и в обычном чате (в папке этот же инструмент есть среди FS_TOOLS)
 const PLAN_TOOLS = [{ type: "function", function: { name: "update_plan", description: "Показать пользователю план работы над задачей из нескольких шагов: какие ветки решения ты наметил и что делаешь сейчас. Передавай весь список целиком; по ходу работы вызывай снова, меняя отметки. Для простого вопроса не нужен.", parameters: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { text: { type: "string", description: "Шаг или ветка решения, коротко" }, status: { type: "string", enum: ["todo", "doing", "done"] } }, required: ["text", "status"] } } }, required: ["items"] } } }];
 const PLAN_RULES = `План: если задача требует нескольких шагов или у неё несколько путей решения (исследование, сравнение, большой текст, расчёт из частей, поиск причины ошибки) — первым делом вызови update_plan: 3–7 коротких пунктов, какие ветки решения ты наметил. По ходу работы вызывай update_plan снова и отмечай, что сделано (done) и что делаешь сейчас (doing); в конце все пункты — done. Отметки в плане — не ответ: когда всё сделано, напиши полный итоговый ответ с результатами, а не «план закрыт». На простой вопрос отвечай сразу, без плана.`;
+const DRAFT_MIN = 800;
 // Итог после работы с инструментами слишком похож на отписку: «План закрыт…», пара строк вместо отчёта.
 function stubAnswer(text, msg, research) {
   const t = String(text || "").trim();
-  if (/^[\s*_#>-]*(план|все пункты|всё по плану)[^.\n]{0,40}(закрыт|выполнен|заверш[её]н|готов)/i.test(t) && t.length < 1200) return true;
+  if (/^[\s*_#>-]*(план|все пункты|всё по плану)(?![а-яё])[^.\n]{0,40}(закрыт|выполнен|заверш[её]н|готов)/i.test(t) && t.length < 1200) return true;
   if (research) return t.length < 600;
   return !!msg.plan?.length && t.length < 200;
 }
@@ -3340,6 +3341,7 @@ async function runAgent(chat) {
     let stopped = false;       // ответ прервался по лимиту шагов или денег — тогда сохраним сводку работы
     let idle = 0;              // шагов подряд без единой правки файлов — признак хождения по кругу
     let reviewed = false;      // проверяющий уже смотрел изменения этого ответа
+    let draft = null;          // последний длинный текст модели, написанный вместе с вызовом инструмента
     for (let step = 0; step < MAX_STEPS; step++) {
       const steer = takeSteer(chat, msg);   // пользователь дописал что-то по ходу работы
       if (steer) convo.push({ role: "user", content: steer });
@@ -3347,6 +3349,16 @@ async function runAgent(chat) {
       add(turn.usage);
       if (turn.usage?.in) chat.ctxIn = turn.usage.in;
       if (!turn.calls.length) {
+        // модель уже написала полный ответ шагом раньше (вместе с отметкой плана), а теперь лишь отписалась —
+        // ответом становится тот полный текст, а не отписка
+        if (!folder && draft && (stubAnswer(turn.content, msg, research) || turn.content.trim().length < draft.text.length / 3)) {
+          const tail = turn.content.trim();
+          const at = msg.steps.indexOf(draft.step);
+          if (at >= 0) msg.steps.splice(at, 1);
+          msg.content = draft.text + (tail && !stubAnswer(tail, msg, false) && tail.length > 40 ? "\n\n" + tail : "");
+          scheduleUpdate(chat, msg);
+          break;
+        }
         // вместо ответа — отписка вроде «План закрыт: разобрал…»: один раз просим написать настоящий итог
         if (!folder && !msg.nudged && step > 0 && step < MAX_STEPS - 1 && stubAnswer(turn.content, msg, research)) {
           msg.nudged = true;
@@ -3383,7 +3395,11 @@ async function runAgent(chat) {
         break;
       }
       // промежуточные пояснения модели («сейчас открою…») — в список шагов, в ответе останется только итог
-      if (turn.content.trim()) msg.steps.push({ status: "note", say: true, text: sayText(turn.content) });   // say — слова модели (их тоже чинит repairBroken)
+      // длинный текст рядом с вызовом инструмента (часто это уже готовый ответ + отметка плана) запоминаем целиком
+      // (только если в этом ходе модель лишь отмечала план: после новых поисков и чтения старый текст уже не итог)
+      const sayStep = turn.content.trim() ? { status: "note", say: true, text: sayText(turn.content) } : null;
+      draft = turn.content.trim().length > DRAFT_MIN && turn.calls.every(c => c.name === "update_plan") ? { text: turn.content.trim(), step: sayStep } : null;
+      if (sayStep) msg.steps.push(sayStep);   // say — слова модели (их тоже чинит repairBroken)
       msg.content = "";
       convo.push({ role: "assistant", content: turn.content || "", ...thoughtOf(turn), tool_calls: turn.calls.map(c => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args || "{}" } })) });
       // чтения и поиски — одновременно; всё, что меняет файлы или браузер, — по очереди
