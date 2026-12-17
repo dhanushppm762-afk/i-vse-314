@@ -369,21 +369,59 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
 
     // Баланс прямо из Venice (GET /api_keys/rate_limits) — после пополнения не нужно ждать следующего запроса
     private func balance(_ t: WKURLSchemeTask) {
-        guard !apiKey.isEmpty else { return json(t, 200, ["balance": NSNull()]) }
-        URLSession.shared.dataTask(with: veniceRequest("/api_keys/rate_limits", method: "GET")) { [self] data, resp, _ in
-            var bal: [String: Any]? = nil
-            if let data, (resp as? HTTPURLResponse)?.statusCode == 200,
-               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-               let b = (root["data"] as? [String: Any])?["balances"] as? [String: Any],
-               let usd = (b["USD"] as? NSNumber)?.doubleValue {
-                var v: [String: Any] = ["usd": usd, "at": Int(Date().timeIntervalSince1970 * 1000)]
-                if let d = (b["DIEM"] as? NSNumber)?.doubleValue, d > 0 { v["diem"] = d }
-                if let c = (b["BUNDLED_CREDITS"] as? NSNumber)?.doubleValue, c > 0 { v["credits"] = c }
-                bal = v
-                withUsage { u in u["balance"] = v }
+        let group = DispatchGroup()
+        var bal: [String: Any]? = nil
+        var bal2: [String: Any]? = nil
+        if !apiKey.isEmpty {
+            group.enter()
+            URLSession.shared.dataTask(with: veniceRequest("/api_keys/rate_limits", method: "GET")) { data, resp, _ in
+                if let data, (resp as? HTTPURLResponse)?.statusCode == 200,
+                   let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                   let b = (root["data"] as? [String: Any])?["balances"] as? [String: Any],
+                   let usd = (b["USD"] as? NSNumber)?.doubleValue {
+                    var v: [String: Any] = ["usd": usd, "at": Int(Date().timeIntervalSince1970 * 1000)]
+                    if let d = (b["DIEM"] as? NSNumber)?.doubleValue, d > 0 { v["diem"] = d }
+                    if let c = (b["BUNDLED_CREDITS"] as? NSNumber)?.doubleValue, c > 0 { v["credits"] = c }
+                    bal = v
+                }
+                group.leave()
+            }.resume()
+        }
+        // второй сервис: GET <адрес>/balance, если он его отдаёт (у Silk Compute есть)
+        if hasProvider2, var r2 = provider2Request("/balance", method: "GET") {
+            let label = name2
+            r2.timeoutInterval = 20
+            group.enter()
+            URLSession.shared.dataTask(with: r2) { data, resp, _ in
+                if let data, (resp as? HTTPURLResponse)?.statusCode == 200,
+                   let usd = Self.findBalance(try? JSONSerialization.jsonObject(with: data)) {
+                    bal2 = ["usd": usd, "at": Int(Date().timeIntervalSince1970 * 1000), "name": label]
+                }
+                group.leave()
+            }.resume()
+        }
+        let has2 = hasProvider2
+        group.notify(queue: .main) { [self] in
+            withUsage { u in
+                if let bal { u["balance"] = bal }
+                if let bal2 { u["balance2"] = bal2 } else if !has2 { u.removeValue(forKey: "balance2") }
             }
-            DispatchQueue.main.async { [self] in json(t, 200, ["balance": (bal as Any?) ?? NSNull()]) }
-        }.resume()
+            json(t, 200, ["balance": (bal as Any?) ?? NSNull(), "balance2": (bal2 as Any?) ?? NSNull()])
+        }
+    }
+
+    /// Число баланса в ответе сервиса: у каждого сервиса свои названия полей, поэтому ищем по известным.
+    static let balanceKeys = ["balance_usd", "usd", "balance", "available_balance", "available", "remaining", "credits", "credit", "total_credits", "amount"]
+    static func findBalance(_ any: Any?, depth: Int = 0) -> Double? {
+        guard let obj = any as? [String: Any], depth <= 3 else { return nil }
+        for k in balanceKeys {
+            if let n = obj[k] as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() { return n.doubleValue }
+            if let s = obj[k] as? String, let d = Double(s) { return d }
+        }
+        for k in balanceKeys + ["data", "account", "result"] {
+            if let r = findBalance(obj[k], depth: depth + 1) { return r }
+        }
+        return nil
     }
 
     private func rememberBalance(_ resp: HTTPURLResponse) {

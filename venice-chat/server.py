@@ -208,6 +208,52 @@ def remember_balance(headers):
         write_json(DATA / "usage.json", u)
 
 
+BALANCE_KEYS = ("balance_usd", "usd", "balance", "available_balance", "available", "remaining", "credits", "credit", "total_credits", "amount")
+
+
+def find_balance(obj, depth=0):
+    """Число баланса в ответе сервиса: у каждого сервиса свои названия полей, поэтому ищем по известным."""
+    if not isinstance(obj, dict) or depth > 3:
+        return None
+    for k in BALANCE_KEYS:
+        v = obj.get(k)
+        if isinstance(v, bool):
+            continue
+        if isinstance(v, (int, float)):
+            return float(v)
+        if isinstance(v, str):
+            try:
+                return float(v)
+            except ValueError:
+                pass
+    for k in BALANCE_KEYS + ("data", "account", "result"):
+        r = find_balance(obj.get(k), depth + 1)
+        if r is not None:
+            return r
+    return None
+
+
+def fetch_balance2():
+    """Баланс второго сервиса (GET <адрес>/balance), если сервис его отдаёт."""
+    if not (KEY2 and BASE2):
+        return None
+    status, _, raw = provider2("GET", "/balance")
+    if status != 200:
+        return None
+    try:
+        usd = find_balance(json.loads(raw))
+    except Exception:
+        return None
+    if usd is None:
+        return None
+    bal = {"usd": usd, "at": int(time.time() * 1000), "name": NAME2}
+    with _lock:
+        u = read_json(DATA / "usage.json", {"events": []})
+        u["balance2"] = bal
+        write_json(DATA / "usage.json", u)
+    return bal
+
+
 def fetch_balance():
     """Баланс прямо из Venice (GET /api_keys/rate_limits), без ожидания следующего запроса к модели."""
     if not KEY:
@@ -367,7 +413,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/usage":
                 return self.usage(method)
             if path == "/api/balance" and method == "POST":
-                return self.send(200, {"balance": fetch_balance()})
+                return self.send(200, {"balance": fetch_balance(), "balance2": fetch_balance2()})
             if path in ("/api/key", "/api/provider"):
                 return self.error(404, "Смена ключа есть только в приложении для Mac")
             m = re.fullmatch(r"/api/fs/(\w+)", path)
