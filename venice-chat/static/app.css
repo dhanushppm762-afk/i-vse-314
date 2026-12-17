@@ -678,3 +678,14 @@ a.file-card:hover { border-color: var(--faint); }
 .src-n { grid-row: 1 / span 2; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: rgba(127,127,127,.18); color: var(--muted); font-size: 11px; font-weight: 600; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
 .src-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .src-host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11.5px; }
+
+/* 3.15: сообщения, написанные во время ответа */
+#queue { display: flex; flex-direction: column; gap: 4px; margin: 0 6px 6px; }
+#queue[hidden] { display: none; }
+.q-item { display: flex; align-items: center; gap: 8px; padding: 5px 6px 5px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 13px; min-width: 0; }
+.q-tag { flex: none; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 8px; background: rgba(127,127,127,.16); color: var(--muted); }
+.q-item.now .q-tag { background: var(--accent-soft); color: var(--accent); }
+.q-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.q-x { flex: none; width: 22px; height: 22px; border: none; border-radius: 50%; background: none; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+.q-x:hover { background: var(--hover); color: var(--text); }
+.q-x svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }

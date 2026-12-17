@@ -382,6 +382,7 @@ const WELCOME = {
 function renderThread() {
   const thread = $("#thread");
   renderCtxMeter();
+  if (S.queues) renderQueue();
   if (!S.chat && S.project) return renderProjectPage();
   if (!S.chat || !S.chat.messages.length) {
     const mode = S.settings.mode;
@@ -715,8 +716,85 @@ async function retry() {
 }
 
 // Отвечаем тем способом, каким было задано последнее сообщение (чат или картинка)
+// 3.15: сообщения, написанные во время ответа.
+// Enter — «вдогонку»: модель учтёт текст в ответе, который пишет сейчас (stream.inbox).
+// Ctrl/Cmd+Enter — в очередь: уйдёт отдельным вопросом, когда ответ закончится (S.queues).
+S.queues = new Map();    // id чата → [{ text, files, research }]
+S.halted = new Set();    // чаты, где ответ остановили вручную: очередь сама не уходит
+const queueOf = chat => (chat && S.queues.get(chat.id)) || [];
+const STEER_MARK = "Дополнение по ходу ответа: ";
+function enqueue(chat, item, front) {
+  const q = S.queues.get(chat.id) || [];
+  front ? q.unshift(item) : q.push(item);
+  S.queues.set(chat.id, q);
+  if (S.chat === chat) renderQueue();
+}
+function addSteerToQuestion(chat, text) {
+  const last = [...chat.messages].reverse().find(m => m.role === "user");
+  if (last) last.content = (last.content ? last.content + "\n\n" : "") + STEER_MARK + text;
+}
+// Забирает «вдогонку» для идущего ответа: дописывает к вопросу (так останется в истории) и отдаёт текст для модели.
+function takeSteer(chat, msg) {
+  const st = S.streams.get(chat.id);
+  if (!st?.inbox?.length) return "";
+  const texts = st.inbox.splice(0);
+  for (const t of texts) {
+    addSteerToQuestion(chat, t);
+    msg.steps?.push({ status: "note", text: `Вы добавили: ${shortText(t, 140)}` });
+  }
+  if (S.chat === chat) { renderQueue(); renderThread(); }
+  return `[Пользователь написал, пока ты работаешь — учти это в ответе и, если нужно, поменяй план]\n${texts.join("\n\n")}`;
+}
+// Ответ закончился, а «вдогонку» не успели учесть — она уйдёт следующим вопросом.
+function steerLeftovers(chat) {
+  const st = S.streams.get(chat.id);
+  for (const t of (st?.inbox || []).splice(0).reverse()) enqueue(chat, { text: t }, true);
+}
+function renderQueue() {
+  const box = $("#queue");
+  if (!box) return;
+  const chat = S.chat;
+  const now = (streamOf(chat)?.inbox || []).map((t, i) => ({ kind: "now", i, text: t }));
+  const later = queueOf(chat).map((q, i) => ({ kind: "later", i, text: q.text || q.files?.[0]?.name || "файл", n: q.files?.length || 0 }));
+  const items = [...now, ...later];
+  box.hidden = !items.length;
+  box.innerHTML = items.map(it => `<div class="q-item ${it.kind}" data-kind="${it.kind}" data-i="${it.i}">` +
+    `<span class="q-tag">${it.kind === "now" ? "Учтёт сейчас" : "В очереди"}</span>` +
+    `<span class="q-text" title="Нажмите, чтобы вернуть в поле ввода">${esc(shortText(it.text, 200))}${it.n ? ` · файлов: ${it.n}` : ""}</span>` +
+    `<button type="button" class="q-x" title="Убрать">${ICON.x}</button></div>`).join("");
+}
+function queueClick(e) {
+  const el = e.target.closest(".q-item");
+  if (!el || !S.chat) return;
+  const i = +el.dataset.i, list = el.dataset.kind === "now" ? streamOf(S.chat)?.inbox : S.queues.get(S.chat.id);
+  if (!list?.[i]) return;
+  if (!e.target.closest(".q-x")) {
+    const it = list[i], text = typeof it === "string" ? it : it.text;
+    if (!text || it.files?.length || $("#input").value.trim()) return;
+    $("#input").value = text; autoGrow(); $("#input").focus();
+  }
+  list.splice(i, 1);
+  renderQueue();
+}
+async function nextQueued(chat) {
+  if (chat.deleted) return void S.queues.delete(chat.id);
+  if (S.halted.delete(chat.id)) return;            // остановили вручную — очередь ждёт следующего ответа
+  if (streamOf(chat) || reverting(chat)) return;
+  const q = S.queues.get(chat.id);
+  if (!q?.length) return;
+  const it = q.shift();
+  chat.messages.push({ role: "user", content: it.text || "", ...(it.files?.length ? { files: it.files } : {}), ...(it.research ? { research: true } : {}) });
+  if (S.chat === chat) { renderQueue(); renderThread(); scrollToBottom(true); }
+  persist(chat);
+  await respond(chat);
+}
 async function respond(chat) {
-  if (chat.deleted) return;   // чат удалили, пока откатывались правки
+  await respondOnce(chat);
+  await nextQueued(chat);
+}
+async function respondOnce(chat) {
+  if (chat.deleted) return;
+  S.halted.delete(chat.id);   // чат удалили, пока откатывались правки
   const last = [...chat.messages].reverse().find(m => m.role === "user");
   if (OP_LABEL[last?.mode]) return runImage(chat);
   if (chat.projectId) await loadProject(chat.projectId);
@@ -781,8 +859,47 @@ $("#improve").onclick = improvePrompt;
 updateImproveBtn();
 $("#input").addEventListener("input", updateImproveBtn);
 
-async function send() {
-  if (S.stream) { S.stream.controller.abort(); return; }
+const pendingFiles = () => S.pending.flatMap(({ name, kind, data, link, note, archive, frames }) => kind === "video"
+  ? [{ name, kind: "text", data, video: note }, ...frames]
+  : [{ name, kind, data, ...(link ? { link, note } : {}), ...(archive ? { archive, note } : {}) }]);
+function clearComposer() {
+  setResearch(false);
+  S.pending = [];
+  renderPending();
+  $("#input").value = "";
+  autoGrow();
+}
+// Модель отвечает, а пользователь пишет ещё. queue — Ctrl/Cmd+Enter.
+async function sendWhileBusy(queue) {
+  const chat = S.chat, st = S.stream;
+  if (S.pending.some(p => p.loading)) return toast("Файлы ещё читаются…");
+  if (S.settings.mode !== "chat") return toast("Дождитесь окончания ответа");
+  if (S.linksBusy) return;
+  const text = $("#input").value.trim();
+  if (!text && !S.pending.length) return;
+  // «вдогонку» — только текст и только к текстовому ответу; с файлами или к картинке — в очередь
+  const steer = !queue && !S.pending.length && !S.research && (st.agent || st.plain);
+  if (!steer) {
+    if (S.settings.readLinks !== false) await attachLinks(text);
+    enqueue(chat, { text, files: pendingFiles(), research: !!S.research && !!text });
+    clearComposer();
+    return toast(queue ? "В очереди — отправится, когда модель закончит" : "Поставил в очередь: модель возьмётся после этого ответа");
+  }
+  $("#input").value = "";
+  autoGrow();
+  if (S.streams.get(chat.id) !== st) return enqueue(chat, { text });   // ответ успел закончиться
+  if (st.agent) { st.inbox.push(text); renderQueue(); return; }
+  // модель без инструментов пишет одним куском — начинаем ответ заново уже с дополнением
+  addSteerToQuestion(chat, text);
+  st.restart = true;
+  st.controller.abort();
+}
+
+async function send(opts = {}) {
+  if (S.stream) {
+    if (opts.button) { S.stream.controller.abort(); return; }
+    return sendWhileBusy(!!opts.queue);
+  }
   if (reverting(S.chat)) return toast(WAIT_REVERT);
   if (S.pending.some(p => p.loading)) return toast("Файлы ещё читаются…");
   if (S.settings.mode !== "chat") return sendImage(S.settings.mode);
@@ -797,17 +914,11 @@ async function send() {
     S.chat.title = (text || S.pending[0]?.name || "Новый чат").replace(/\s+/g, " ").slice(0, 60);
     renderTitle();
   }
-  const files = S.pending.flatMap(({ name, kind, data, link, note, archive, frames }) => kind === "video"
-    ? [{ name, kind: "text", data, video: note }, ...frames]
-    : [{ name, kind, data, ...(link ? { link, note } : {}), ...(archive ? { archive, note } : {}) }]);
+  const files = pendingFiles();
   if (S.pending.some(p => p.kind === "video") && !findModel("text", S.chat.model)?.vision) toast("Эта модель не видит картинки — для видео выберите модель с 👁");
   const research = !!S.research && !!text;
   S.chat.messages.push({ role: "user", content: text, ...(files.length ? { files } : {}), ...(research ? { research: true } : {}) });
-  setResearch(false);
-  S.pending = [];
-  renderPending();
-  $("#input").value = "";
-  autoGrow();
+  clearComposer();
   renderThread();
   scrollToBottom(true);
   const first = S.chat.messages.length === 1, chat = S.chat;   // пока идёт ответ, пользователь может открыть другой чат
@@ -1188,7 +1299,8 @@ async function runCompletion(chat) {
   const msg = { role: "assistant", content: "", reasoning: "" };
   chat.messages.push(msg);
   const controller = new AbortController();
-  S.streams.set(chat.id, { chat, msg, controller });
+  const stream = { chat, msg, controller, plain: true };
+  S.streams.set(chat.id, stream);
   updateSendBtn();
   renderList();
   if (S.chat === chat) { renderThread(); scrollToBottom(true); }
@@ -1242,11 +1354,14 @@ async function runCompletion(chat) {
       if (msg.usage.usd === null) { msg.usage.usd = textCost(chat.model, msg.usage.in, msg.usage.out); msg.usage.estimated = true; }
       logUsage({ kind: "text", model: chat.model, inTok: msg.usage.in, outTok: msg.usage.out, usd: msg.usage.usd, estimated: !!msg.usage.estimated });
     }
+    if (stream.restart) { const i = chat.messages.indexOf(msg); if (i >= 0) chat.messages.splice(i, 1); }
+    else if (controller.signal.aborted) S.halted.add(chat.id);
     S.streams.delete(chat.id);
     updateSendBtn();
     if (S.chat === chat) { renderThread(); if (S.stick) scrollToBottom(); }
     persist(chat);
   }
+  if (stream.restart && !chat.deleted) return runCompletion(chat);
 }
 
 // Краткое содержание чата проекта — его видят другие чаты того же проекта. Обновляется в фоне,
@@ -1864,9 +1979,10 @@ function autoGrow() {
 }
 $("#input").addEventListener("input", autoGrow);
 $("#input").addEventListener("keydown", e => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send({ queue: e.metaKey || e.ctrlKey }); }
 });
-$("#send").onclick = send;
+$("#send").onclick = () => send({ button: true });
+$("#queue").addEventListener("click", queueClick);
 addEventListener("keydown", e => {
   if (e.key === "Escape" && !$("#lightbox").hidden) { $("#lightbox").hidden = true; return; }
   if (e.key === "Escape" && S.stream && !$("#settings").open) S.stream.controller.abort();
@@ -3144,7 +3260,7 @@ async function runAgent(chat) {
   if (research) msg.research = true;
   chat.messages.push(msg);
   const controller = new AbortController();
-  S.streams.set(chat.id, { chat, msg, controller });
+  S.streams.set(chat.id, { chat, msg, controller, agent: true, inbox: [] });
   updateSendBtn();
   renderList();
   if (S.chat === chat) { renderThread(); scrollToBottom(true); }
@@ -3216,10 +3332,19 @@ async function runAgent(chat) {
     let idle = 0;              // шагов подряд без единой правки файлов — признак хождения по кругу
     let reviewed = false;      // проверяющий уже смотрел изменения этого ответа
     for (let step = 0; step < MAX_STEPS; step++) {
+      const steer = takeSteer(chat, msg);   // пользователь дописал что-то по ходу работы
+      if (steer) convo.push({ role: "user", content: steer });
       const turn = await agentTurn(chat, msg, convo, controller, tools);
       add(turn.usage);
       if (turn.usage?.in) chat.ctxIn = turn.usage.in;
       if (!turn.calls.length) {
+        // дополнение пришло, пока модель писала итог, — ответ переписывается уже с ним
+        if (S.streams.get(chat.id)?.inbox?.length && step < MAX_STEPS - 1) {
+          convo.push({ role: "assistant", content: turn.content || "" });
+          if (turn.content.trim()) msg.steps.push({ status: "note", say: true, text: sayText(turn.content), turn: step });
+          msg.content = "";
+          continue;
+        }
         // задача закончена и файлы менялись — свежий взгляд проверяющего, один раз на ответ
         if (folder && !reviewed && S.settings.reviewAgent !== false && undoable(msg).length && step < MAX_STEPS - 3) {
           reviewed = true;
@@ -3320,6 +3445,8 @@ async function runAgent(chat) {
     for (const job of msg.jobs || []) fsApi("job", { root: folder?.path, job, stop: true }).catch(() => {});
     delete msg.jobs;
     for (const st of msg.steps) if (st.status === "run" || st.status === "ask") st.status = "err";
+    steerLeftovers(chat);
+    if (controller.signal.aborted) S.halted.add(chat.id);
     if (S.browserBusy) { S.browserBusy = false; browserCmd("busy", { on: false }).catch(() => {}); }
     if (total.any) {
       msg.usage = { in: total.in, out: total.out, usd: total.usd };
