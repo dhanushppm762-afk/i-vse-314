@@ -2589,11 +2589,14 @@ const RISKY = /(купи|покуп|оплат|заплат|заказ|офор�
 const SEARCHY = /(поиск|search|найти|искать|query|q$)/i;
 const shortText = (t, n = 60) => { const s = typeof t === "string" ? t : String(t ?? ""); return s.replace(/\s+/g, " ").trim().slice(0, n) + (s.length > n ? "…" : ""); };
 
+// Промежуточные слова модели между шагами («сначала проверю…») остаются видны целиком, а не одной обрезанной строкой
+const SAY_MAX = 1500;
+const sayText = t => { const s = String(t || "").replace(/\n{3,}/g, "\n\n").trim(); return s.length > SAY_MAX ? s.slice(0, SAY_MAX).trimEnd() + "…" : s; };
 function renderSteps(m, live) {
   const icon = st => st.status === "run" ? '<span class="spin"></span>'
     : st.status === "ok" ? ICON.check : st.status === "ask" ? ICON.alert : st.status === "denied" ? ICON.x
     : st.status === "note" ? "" : ICON.alert;
-  const one = (st, k) => st.status === "plan" ? "" : `<div class="step ${st.status}"><span class="step-ico">${icon(st)}</span><span class="step-text" title="${esc(st.text)}">${esc(st.text)}</span>` +
+  const one = (st, k) => st.status === "plan" ? "" : st.say ? `<div class="step say"><span class="step-ico"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 0 1-11.8 7L4 20l1-4.2A8 8 0 1 1 20 12z"/></svg></span><div class="say-text">${esc(st.text)}</div></div>` : `<div class="step ${st.status}"><span class="step-ico">${icon(st)}</span><span class="step-text" title="${esc(st.text)}">${esc(st.text)}</span>` +
     (st.status === "ask" ? `<span class="step-ask"><button class="btn primary" data-act="allow" data-k="${k}">${esc(st.okLabel || "Разрешить")}</button>` +
       (st.kind ? `<button class="btn" data-act="allow-all" data-k="${k}">${st.kind === "run" ? "Разрешать команды в этом чате" : "Разрешать правки в этом чате"}</button>` : "") +
       `<button class="btn" data-act="deny" data-k="${k}">${esc(st.noLabel || "Запретить")}</button></span>` : "") +
@@ -3207,7 +3210,7 @@ async function runAgent(chat) {
         break;
       }
       // промежуточные пояснения модели («сейчас открою…») — в список шагов, в ответе останется только итог
-      if (turn.content.trim()) msg.steps.push({ status: "note", say: true, text: shortText(turn.content.trim(), 160) });   // say — слова модели (их тоже чинит repairBroken)
+      if (turn.content.trim()) msg.steps.push({ status: "note", say: true, text: sayText(turn.content) });   // say — слова модели (их тоже чинит repairBroken)
       msg.content = "";
       convo.push({ role: "assistant", content: turn.content || "", ...thoughtOf(turn), tool_calls: turn.calls.map(c => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args || "{}" } })) });
       // чтения и поиски — одновременно; всё, что меняет файлы или браузер, — по очереди
