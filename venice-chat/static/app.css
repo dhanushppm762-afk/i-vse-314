@@ -628,5 +628,28 @@ a.file-card:hover { border-color: var(--faint); }
 .mm-price { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; min-width: 40px; text-align: right; }
 .mm-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 13.5px; }
 /* 3.14: «Исследование» — в узком окне остаётся только значок, чтобы хватало места названию модели */
-@media (max-width: 1280px) { #research span { display: none; } #research { padding: 0 9px; } }
-.composer-row > #modelBtn { min-width: 110px; }
+
+/* ---------- 3.14.1: строка под полем ввода помещается целиком ---------- */
+.composer-row { min-width: 0; }
+.composer-row .spacer { flex: 1 1 0; min-width: 4px; }
+/* подпись — только у выбранного режима, остальные — значками */
+#modes button:not(.on) span { display: none; }
+#modes button:not(.on) { padding: 0 8px; }
+/* «Исследование»: значок, подпись появляется, когда режим включён */
+#research { height: 32px; padding: 0 9px; gap: 5px; }
+#research span { display: none; }
+#research.on span { display: inline; }
+#research.on { padding: 0 11px 0 9px; }
+/* «Думать»: своя стрелка вплотную к тексту */
+#think { -webkit-appearance: none; appearance: none; padding: 6px 20px 6px 8px; text-overflow: ellipsis;
+  background: no-repeat right 5px center / 12px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M8 10l4-4 4 4M8 14l4 4 4-4'/%3E%3C/svg%3E"); }
+#think:hover { background-color: var(--hover); }
+/* название модели сжимается последним, кнопка отправки всегда на месте */
+.composer-row > #modelBtn { flex: 0 1 auto; min-width: 64px; max-width: 220px; }
+@media (max-width: 1150px) { #research.on span { display: none; } #research.on { padding: 0 9px; } }
+.composer-row > #send { flex: none; margin-left: 2px; }
+.composer-row > .ctx-meter { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.composer-row > .ctx-meter[hidden] { display: none; }
+.ctx-meter svg { width: 13px; height: 13px; }
+.composer-row > #think { flex: 0 1 auto; min-width: 46px; }
+@media (max-width: 900px) { .composer-row { gap: 3px; } .composer-row > .ctx-meter svg { display: none; } }

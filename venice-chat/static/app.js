@@ -1406,6 +1406,7 @@ function renderImageOptions() {
     const levels = thinkLevels(tm);
     think.innerHTML = levels.map(([v, label, tip]) => `<option value="${v}" title="${esc(tip)}">Думать: ${label}</option>`).join("");
     think.value = thinkValue(tm);
+    fitThink();
   }
   if (mode === "chat") { aspectSel.hidden = resSel.hidden = true; return; }
   const c = findModel(MODES[mode].type, $("#model").value)?.constraints || {};
@@ -1442,7 +1443,16 @@ $("#model").addEventListener("change", () => {
   renderImageOptions();
   refreshUsageMini();
 });
-$("#think").addEventListener("change", () => { S.settings.think = $("#think").value; saveSettings(); });
+$("#think").addEventListener("change", () => { S.settings.think = $("#think").value; saveSettings(); fitThink(); });
+// ширина списка «Думать» — по выбранному пункту, а не по самому длинному (иначе между текстом и стрелкой дыра)
+function fitThink() {
+  const sel = $("#think"), o = sel.selectedOptions[0];
+  if (!o) return;
+  const c = fitThink.ctx ||= document.createElement("canvas").getContext("2d");
+  const cs = getComputedStyle(sel);
+  c.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+  sel.style.width = Math.ceil(c.measureText(o.textContent).width) + 30 + "px";
+}
 $("#aspect").addEventListener("change", () => { S.settings.aspect[S.settings.mode] = $("#aspect").value; saveSettings(); });
 $("#resolution").addEventListener("change", () => { S.settings.resolution[S.settings.mode] = $("#resolution").value; saveSettings(); });
 
@@ -4673,10 +4683,10 @@ function renderCtxMeter() {
   const used = S.chat?.ctxIn;
   if (!S.chat || !used || S.settings.mode !== "chat") { el.hidden = true; return; }
   const pct = Math.min(100, Math.round(used / ctxOf(S.chat) * 100));
-  el.hidden = false;
-  el.textContent = `Память ${pct}%`;
+  el.hidden = pct < 25;   // пока памяти много, счётчик не занимает место в строке
+  el.innerHTML = `<svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2.5"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></svg>${pct}%`;
   el.className = "ctx-meter" + (pct >= 60 ? " high" : "");
-  el.title = `Последний запрос занял ${used.toLocaleString("ru-RU")} из ${ctxOf(S.chat).toLocaleString("ru-RU")} токенов памяти модели.` +
+  el.title = `Память чата занята на ${pct}%. Последний запрос занял ${used.toLocaleString("ru-RU")} из ${ctxOf(S.chat).toLocaleString("ru-RU")} токенов памяти модели.` +
     (S.chat.summary ? ` Начало чата (${S.chat.summary.upTo} сообщ.) сжато в сводку.` : " Когда чат станет длинным, начало сожмётся в сводку само.");
 }
 
