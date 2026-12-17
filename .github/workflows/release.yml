@@ -1,0 +1,66 @@
+# Автосборка и релиз «И ВСЕ 3,14здец» на Mac-сервере GitHub — свой Mac не нужен.
+# После каждого вливания в main: если в venice-chat/macapp/VERSION новая версия (тега v<версия> ещё нет),
+# собираем приложение (build.sh release, без ключа) и выкладываем релиз с .zip.
+# Установленные приложения сами видят новый релиз (через 4 с после запуска и раз в 6 ч) и предлагают «Обновить».
+name: Сборка и релиз
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'venice-chat/**'
+      - '.github/workflows/release.yml'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Версия
+        id: v
+        run: |
+          VERSION="$(tr -d ' \n' < venice-chat/macapp/VERSION)"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if gh release view "v$VERSION" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Релиз v$VERSION уже есть — чтобы выпустить обновление, подними venice-chat/macapp/VERSION"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Сборка
+        if: steps.v.outputs.skip == 'false'
+        run: |
+          swiftc --version
+          ./venice-chat/macapp/build.sh release
+          ZIP="venice-chat/build/IVSE314-${{ steps.v.outputs.version }}.zip"
+          test -s "$ZIP"
+          # проверка: в архиве приложение нужной версии и без ключа
+          rm -rf /tmp/check && mkdir /tmp/check && ditto -x -k "$ZIP" /tmp/check
+          APP="$(ls -d /tmp/check/*.app)"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "${{ steps.v.outputs.version }}"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Contents/Info.plist")" = "local.venice.chat"
+          test ! -e "$APP/Contents/Resources/key.txt"
+          lipo -archs "$APP/Contents/MacOS/VeniceChat"
+          codesign --verify --deep "$APP"
+
+      - name: Релиз
+        if: steps.v.outputs.skip == 'false'
+        run: |
+          V="${{ steps.v.outputs.version }}"
+          # «Что нового» — сообщение последнего коммита (заголовок PR), без служебных строк
+          git log -1 --format=%B | grep -v -E '^(Co-Authored-By|Claude-Session|Signed-off-by):' > notes.md
+          gh release create "v$V" "venice-chat/build/IVSE314-$V.zip" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$V" --notes-file notes.md --latest
