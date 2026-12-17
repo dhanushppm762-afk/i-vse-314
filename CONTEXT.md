@@ -65,6 +65,7 @@
 | `GET/PUT/DELETE /api/projects[/id]` | проекты — JSON-файлы |
 | `GET/POST/DELETE /api/usage` | статистика расходов + последний баланс |
 | `GET/POST /api/key` | **только Swift**: показать/сменить ключ (проверка через `/api_keys/rate_limits`) |
+| `GET/POST /api/provider` | **только Swift** (3.12): второй AI-сервис с API в формате OpenAI — `{key, base, name}` (проверка через `GET base/models`), `{remove:true}` отключает; хранится в config.json (`key2`, `base2`, `name2`). Его модели приходят в `/api/models?type=text` с id `p2:<id>` и названием «<модель> · <сервис>»; `/api/chat` с такой моделью идёт на `base/chat/completions` без `venice_parameters`. В server.py — через `.env`: `PROVIDER2_API_KEY`, `PROVIDER2_BASE_URL`, `PROVIDER2_NAME`. Поиск в интернете для таких моделей идёт через модель Venice по умолчанию |
 | `GET /api/update[?force=1]`, `POST /api/update` | **только Swift**: есть ли новый релиз на GitHub / скачать и установить |
 | `POST /api/fs/pick` | выбрать папку проекта (в приложении — окно выбора; в браузерной версии — `{path}`) и запомнить её в `folders.json` |
 | `POST /api/fs/work\|put\|files\|get\|drop` | рабочие копии архивов (3.11): `work {chat, name}` создаёт `<данные>/work/<чат>/<метка>/<имя латиницей>/` и возвращает `{base, root}` (обе папки — в `folders.json`); `put {root, files:[{path, data: base64, x, append}]}` пишет файлы (большие — частями с `append`); `files {root}` — все файлы с `version`, размером и `x` (без `node_modules`, `.git`, `__pycache__`, `.venv`, `venv`, без ссылок); `get {root, path}` — сырые байты файла (и в обычной папке, там до 16 МБ: для сверки «�» в целом файле); `drop {root}` — стереть копию и убрать её из разрешённых. `put`, `files` и `drop` работают только внутри `work/` (иначе «Это можно только в рабочей копии архива»). `DELETE /api/chats/<id>` стирает и `work/<id>` |
@@ -511,6 +512,9 @@ background. Безопасные команды из одного ответа �
     плывёт текст» → 3.11: правка архива (рабочая копия, «Скачать готовый архив», см. раздел 3) и
     восстановление букв, которые Venice прислал как `�` (`repairBroken`, `brokenArgs`, раздел 4).
     Проверка агента с архивом: `VENICE_AGENTTEST="…" VENICE_AGENTTEST_ZIP=~/Desktop/site.zip`.
+43. (17 декабря) «У меня от другого сервиса новый API-ключ — как его добавить, чтобы там был список AI» → 3.12:
+    в Настройках блок «Второй AI-сервис» (выбор сервиса или свой адрес, название, ключ); его модели — в общем
+    списке моделей с приставкой `p2:` в id.
 
 ---
 

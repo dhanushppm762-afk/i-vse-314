@@ -292,6 +292,9 @@ small { color: var(--faint); font-weight: 400; }
 .field input[type=range] { flex: 1; accent-color: var(--accent); }
 .field input[type=password] { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 8px 12px; outline: none; font-family: var(--mono); font-size: 13px; }
 .field input[type=password]:focus { border-color: var(--faint); }
+#p2Base, #p2Name { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); color: var(--text); padding: 8px 12px; outline: none; font-size: 13.5px; }
+#p2Base { font-family: var(--mono); font-size: 13px; }
+#p2Base:focus, #p2Name:focus { border-color: var(--faint); }
 .key-msg { font-size: 13px; margin-top: 6px; min-height: 1em; color: var(--muted); }
 .key-msg.err { color: var(--danger); }
 .link { border: none; background: none; color: var(--accent); padding: 0; }

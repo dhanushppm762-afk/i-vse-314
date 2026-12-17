@@ -171,6 +171,48 @@
         <small>На сайте можно войти в аккаунт, пополнить баланс и создать собственный ключ — потом вставьте его сюда.</small>
       </div>
     </div>
+    <div class="field" id="p2Field" hidden>
+      <span>Второй AI-сервис <small>— его модели появятся в общем списке рядом с моделями Venice</small></span>
+      <div class="acct">
+        <div class="acct-row">
+          <div class="acct-key">
+            <div class="acct-label">Сейчас</div>
+            <div class="acct-val" id="p2Info">не подключён</div>
+          </div>
+          <button type="button" class="link" id="p2Remove" hidden>Отключить</button>
+        </div>
+        <div class="row">
+          <select id="p2Preset">
+            <option value="">Выберите сервис…</option>
+            <option value="https://openrouter.ai/api/v1">OpenRouter</option>
+            <option value="https://api.openai.com/v1">OpenAI</option>
+            <option value="https://api.deepseek.com/v1">DeepSeek</option>
+            <option value="https://api.groq.com/openai/v1">Groq</option>
+            <option value="https://api.together.xyz/v1">Together</option>
+            <option value="https://api.mistral.ai/v1">Mistral</option>
+            <option value="https://api.x.ai/v1">xAI (Grok)</option>
+            <option value="https://api.moonshot.ai/v1">Moonshot (Kimi)</option>
+            <option value="https://api.siliconflow.com/v1">SiliconFlow</option>
+            <option value="https://api.fireworks.ai/inference/v1">Fireworks</option>
+            <option value="https://generativelanguage.googleapis.com/v1beta/openai">Google Gemini</option>
+            <option value="https://dashscope-intl.aliyuncs.com/compatible-mode/v1">Alibaba Qwen</option>
+            <option value="custom">Другой (свой адрес)</option>
+          </select>
+        </div>
+        <div class="row">
+          <input type="text" id="p2Base" placeholder="Адрес API, например https://api.example.com/v1" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="row">
+          <input type="text" id="p2Name" placeholder="Название в списке моделей" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="row">
+          <input type="password" id="p2Key" placeholder="API-ключ этого сервиса (sk-…)" autocomplete="off" spellcheck="false">
+          <button type="button" class="btn" id="p2Save">Подключить</button>
+        </div>
+        <div class="key-msg" id="p2Msg"></div>
+        <small>Подойдёт любой сервис с API в формате OpenAI. Адрес есть в документации сервиса, обычно он кончается на /v1.</small>
+      </div>
+    </div>
     <label class="field">
       <span>Модель для помощников <small>— разведчики читают код в больших проектах, проверяющий смотрит правки; можно выбрать подешевле</small></span>
       <select id="setExploreModel"></select>

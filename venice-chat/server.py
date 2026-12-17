@@ -35,7 +35,7 @@ def load_env():
             if line and not line.startswith("#") and "=" in line:
                 k, v = line.split("=", 1)
                 env[k.strip()] = v.strip().strip('"').strip("'")
-    for k in ("VENICE_API_KEY", "VENICE_BASE_URL", "VENICE_MODEL", "PORT"):
+    for k in ("VENICE_API_KEY", "VENICE_BASE_URL", "VENICE_MODEL", "PORT", "PROVIDER2_API_KEY", "PROVIDER2_BASE_URL", "PROVIDER2_NAME"):
         if os.environ.get(k):
             env[k] = os.environ[k]
     return env
@@ -46,6 +46,12 @@ KEY = ENV.get("VENICE_API_KEY", "")
 BASE = ENV.get("VENICE_BASE_URL", "https://api.venice.ai/api/v1").rstrip("/")
 DEFAULT_MODEL = ENV.get("VENICE_MODEL", "deepseek-v4-1-flash-1017-uncensored")
 PORT = int(ENV.get("PORT", "8765"))
+# Второй сервис (OpenAI-совместимый API): в приложении для Mac задаётся в Настройках, здесь — в .env
+KEY2 = ENV.get("PROVIDER2_API_KEY", "")
+BASE2 = ENV.get("PROVIDER2_BASE_URL", "").rstrip("/")
+NAME2 = ENV.get("PROVIDER2_NAME", "") or "Второй сервис"
+P2 = "p2:"
+P2_SKIP = re.compile(r"embed|whisper|tts|dall-e|moderation|rerank|transcri|speech|audio|image-gen|imagen|sora", re.I)
 
 _models_cache = {}
 _lock = threading.Lock()
@@ -105,6 +111,62 @@ def get_models(kind):
     with _lock:
         _models_cache[kind] = (time.time(), models)
     return models
+
+
+def provider2_models(data, label):
+    items = (data.get("data") or data.get("models") or []) if isinstance(data, dict) else []
+    out = []
+    for m in items:
+        mid = m.get("id") if isinstance(m, dict) else None
+        if not mid or P2_SKIP.search(mid):
+            continue
+        params = m.get("supported_parameters")
+        inputs = (m.get("architecture") or {}).get("input_modalities") or []
+        item = {"id": P2 + mid, "name": f"{m.get('name') or mid} · {label}", "provider": label,
+                "vision": "image" in inputs, "reasoning": "reasoning" in (params or []), "web": False,
+                "tools": "tools" in params if isinstance(params, list) else True,
+                "constraints": {}, "traits": [], "pricing": {}}
+        ctx = m.get("context_length") or m.get("context_window")
+        if ctx:
+            item["context"] = ctx
+        pr = m.get("pricing") or {}
+        try:
+            i, o = float(pr["prompt"]), float(pr["completion"])
+            if i >= 0 and o >= 0:
+                item["pricing"] = {"input": {"usd": i * 1e6}, "output": {"usd": o * 1e6}}
+                item["price"] = i * 1e6
+        except (KeyError, TypeError, ValueError):
+            pass
+        out.append(item)
+    return sorted(out, key=lambda x: x["name"])
+
+
+def get_provider2_models():
+    if not (KEY2 and BASE2):
+        return []
+    status, _, body = provider2("GET", "/models")
+    if status != 200:
+        return []
+    try:
+        return provider2_models(json.loads(body), NAME2)
+    except ValueError:
+        return []
+
+
+def provider2(method, path, body=None, stream=False):
+    req = urllib.request.Request(BASE2 + path, data=body, method=method)
+    req.add_header("Authorization", f"Bearer {KEY2}")
+    if body is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        resp = urllib.request.urlopen(req, timeout=600)
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers, e.read()
+    except urllib.error.URLError as e:
+        return 502, {}, json.dumps({"error": f"Нет связи со вторым сервисом: {e.reason}"}).encode()
+    if stream:
+        return resp.status, resp.headers, resp
+    return resp.status, resp.headers, resp.read()
 
 
 # ---------- запросы к Venice ----------
@@ -291,7 +353,7 @@ class Handler(BaseHTTPRequestHandler):
                 kind = (query.get("type") or ["text"])[0]
                 if kind not in ("text", "image", "inpaint", "upscale"):
                     return self.error(400, "Неизвестный тип моделей")
-                return self.send(200, get_models(kind))
+                return self.send(200, get_models(kind) + (get_provider2_models() if kind == "text" else []))
             if path == "/api/chat" and method == "POST":
                 return self.chat()
             m = re.fullmatch(r"/api/image/(generate|edit|multi-edit|upscale)", path)
@@ -303,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.usage(method)
             if path == "/api/balance" and method == "POST":
                 return self.send(200, {"balance": fetch_balance()})
-            if path == "/api/key":
+            if path in ("/api/key", "/api/provider"):
                 return self.error(404, "Смена ключа есть только в приложении для Mac")
             m = re.fullmatch(r"/api/fs/(\w+)", path)
             if m and method == "POST":
@@ -336,7 +398,15 @@ class Handler(BaseHTTPRequestHandler):
         payload["stream"] = stream
         if stream:
             payload.setdefault("stream_options", {"include_usage": True})
-        status, headers, resp = venice("POST", "/chat/completions", json.dumps(payload).encode(), stream=stream)
+        model = str(payload.get("model") or "")
+        if model.startswith(P2):
+            if not (KEY2 and BASE2):
+                return self.error(401, "Не указан ключ второго сервиса (PROVIDER2_API_KEY и PROVIDER2_BASE_URL в .env)")
+            payload["model"] = model[len(P2):]
+            payload.pop("venice_parameters", None)
+            status, headers, resp = provider2("POST", "/chat/completions", json.dumps(payload).encode(), stream=stream)
+        else:
+            status, headers, resp = venice("POST", "/chat/completions", json.dumps(payload).encode(), stream=stream)
         if not stream or status != 200:
             body = resp if isinstance(resp, bytes) else resp.read()
             return self.send(status, body, headers.get("Content-Type", "application/json") if headers else "application/json")
