@@ -246,7 +246,7 @@ body.side-collapsed #expandBtn, body.side-collapsed #newChatTop { display: inlin
 .composer-row { display: flex; align-items: center; gap: 6px; margin-left: -6px; }
 .spacer { flex: 1; min-width: 0; }
 .composer-row > * { flex-shrink: 0; }
-.composer-row > #model { flex-shrink: 1; min-width: 90px; }
+.composer-row > #model, .composer-row > #modelBtn { flex-shrink: 1; min-width: 90px; }
 @media (max-width: 1050px) { .modes button span { display: none; } .modes button { padding: 0 8px; } }
 .toggle { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 11px 0 9px; border-radius: 999px; border: 1px solid var(--line); background: none; color: var(--muted); font-size: 13.5px; }
 .toggle svg { width: 16px; height: 16px; }
@@ -395,7 +395,7 @@ select.mini:hover { background: var(--hover); color: var(--text); }
   #expandBtn, #newChatTop { display: inline-grid; }
   #thread { padding: 8px 16px 32px; }
   .composer-wrap { padding: 0 12px 10px; }
-  #model { max-width: 130px; }
+  #model, #modelBtn { max-width: 150px; }
   #ctxMeter { display: none; }
   .toggle span, .modes button span { display: none; }
 }
@@ -597,3 +597,33 @@ a.file-card:hover { border-color: var(--faint); }
 .archive-out .btn svg { width: 15px; height: 15px; }
 .archive-chip { cursor: pointer; }
 @media (max-width: 560px) { .archive-out { flex-wrap: wrap; } .archive-out .btn { width: 100%; justify-content: center; } }
+
+/* ---------- Меню выбора модели (3.13) ---------- */
+.model-btn { display: inline-flex; align-items: center; gap: 4px; max-width: 240px; min-width: 0; flex-shrink: 1; border: none; background: none; color: var(--muted); font: inherit; font-size: 13.5px; padding: 6px 6px 6px 8px; border-radius: 8px; cursor: pointer; }
+.model-btn:hover, .model-btn[aria-expanded=true] { background: var(--hover); color: var(--text); }
+.model-btn .mb-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-btn svg { width: 14px; height: 14px; opacity: .7; }
+.model-btn.p2 .mb-name::before { content: ""; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-right: 6px; vertical-align: 1px; }
+#modelMenu { position: fixed; z-index: 80; display: flex; flex-direction: column; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 18px 50px rgba(0,0,0,.28); overflow: hidden; animation: mm-in .12s ease-out; }
+#modelMenu[hidden] { display: none; }
+@keyframes mm-in { from { opacity: 0; transform: translateY(4px); } }
+@media (prefers-reduced-motion: reduce) { #modelMenu { animation: none; } }
+.mm-search { padding: 8px; border-bottom: 1px solid var(--line); }
+.mm-search input { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 9px; background: var(--bg); color: var(--text); padding: 7px 10px; font: inherit; font-size: 13.5px; outline: none; }
+.mm-search input:focus { border-color: var(--faint); }
+.mm-list { overflow-y: auto; padding: 4px 6px 8px; }
+.mm-group + .mm-group { margin-top: 4px; border-top: 1px solid var(--line); padding-top: 4px; }
+.mm-head { position: sticky; top: -4px; z-index: 1; display: flex; align-items: baseline; gap: 6px; padding: 8px 8px 4px; background: var(--panel); font-size: 11.5px; font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.mm-head small { font-weight: 500; color: var(--faint); letter-spacing: 0; }
+#modelMenu.one .mm-head { display: none; }
+.mm-item { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; cursor: pointer; font-size: 13.5px; }
+.mm-item:hover, .mm-item.hot { background: var(--hover); }
+.mm-check { width: 16px; flex: none; display: grid; place-items: center; color: var(--accent); }
+.mm-check svg { width: 15px; height: 15px; stroke-width: 2.4; visibility: hidden; }
+.mm-item.on .mm-check svg { visibility: visible; }
+.mm-item.on .mm-name { font-weight: 600; }
+.mm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mm-tags { display: flex; align-items: center; gap: 4px; flex: none; }
+.mm-tag { font-size: 11px; line-height: 1; padding: 3px 5px; border-radius: 5px; background: var(--hover); color: var(--muted); }
+.mm-price { font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; min-width: 40px; text-align: right; }
+.mm-empty { padding: 18px; text-align: center; color: var(--muted); font-size: 13.5px; }
