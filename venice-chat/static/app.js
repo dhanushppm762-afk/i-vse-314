@@ -172,7 +172,39 @@ function renderMarkdown(src) {
   // 3) возвращаем код и рендерим markdown
   text = text.replace(/\u0001(\d+)\u0001/g, (_, i) => codes[i]);
   const html = DOMPurify.sanitize(marked.parse(text, { renderer }), { ADD_ATTR: ["target"] });
-  return html.replace(/MATHX(\d+)X/g, (_, i) => maths[i]);
+  return packSources(html.replace(/MATHX(\d+)X/g, (_, i) => maths[i]));
+}
+
+// 3.14.4: список под заголовком «Источники» — компактные плашки: номер, название, сайт.
+const SRC_HEAD = /^\s*(источники|ссылки|sources|references)\s*:?\s*$/i;
+function packSources(html) {
+  if (!/источники|ссылки|sources|references/i.test(html)) return html;
+  const box = document.createElement("template");
+  box.innerHTML = html;
+  let changed = false;
+  for (const list of box.content.querySelectorAll("ol, ul")) {
+    const head = list.previousElementSibling;
+    if (!head || !/^(H[1-6]|P)$/.test(head.tagName) || !SRC_HEAD.test(head.textContent)) continue;
+    const items = [...list.children].filter(li => li.tagName === "LI");
+    if (!items.length || !items.every(li => li.querySelector("a[href]"))) continue;
+    items.forEach((li, i) => {
+      const link = li.querySelector("a[href]");
+      const href = link.getAttribute("href");
+      const own = link.textContent.trim();
+      const bare = /^https?:\/\//i.test(own) || own === href;
+      const rest = li.textContent.replace(link.textContent, " ").replace(/^[\s—–\-:·|]+|[\s—–\-:·|]+$/g, "").replace(/\s+/g, " ");
+      const host = linkHost(href);
+      const title = (bare ? rest : own) || host;
+      link.className = "src-chip";
+      link.title = href;
+      link.innerHTML = `<span class="src-n">${i + 1}</span><span class="src-title">${esc(title)}</span><span class="src-host">${esc(host)}</span>`;
+      li.replaceChildren(link);
+    });
+    list.classList.add("src-list");
+    head.classList.add("src-head");
+    changed = true;
+  }
+  return changed ? box.innerHTML : html;
 }
 
 // Пока ответ печатается, заново переводим в HTML только хвост: готовые абзацы берём из кэша.
