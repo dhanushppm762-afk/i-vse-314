@@ -2564,7 +2564,14 @@ function dropOrphanCopies(chat, dropped) {   // копии архивов из �
 
 // План виден пользователю над ответом и в обычном чате (в папке этот же инструмент есть среди FS_TOOLS)
 const PLAN_TOOLS = [{ type: "function", function: { name: "update_plan", description: "Показать пользователю план работы над задачей из нескольких шагов: какие ветки решения ты наметил и что делаешь сейчас. Передавай весь список целиком; по ходу работы вызывай снова, меняя отметки. Для простого вопроса не нужен.", parameters: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { text: { type: "string", description: "Шаг или ветка решения, коротко" }, status: { type: "string", enum: ["todo", "doing", "done"] } }, required: ["text", "status"] } } }, required: ["items"] } } }];
-const PLAN_RULES = `План: если задача требует нескольких шагов или у неё несколько путей решения (исследование, сравнение, большой текст, расчёт из частей, поиск причины ошибки) — первым делом вызови update_plan: 3–7 коротких пунктов, какие ветки решения ты наметил. По ходу работы вызывай update_plan снова и отмечай, что сделано (done) и что делаешь сейчас (doing); в конце все пункты — done. На простой вопрос отвечай сразу, без плана.`;
+const PLAN_RULES = `План: если задача требует нескольких шагов или у неё несколько путей решения (исследование, сравнение, большой текст, расчёт из частей, поиск причины ошибки) — первым делом вызови update_plan: 3–7 коротких пунктов, какие ветки решения ты наметил. По ходу работы вызывай update_plan снова и отмечай, что сделано (done) и что делаешь сейчас (doing); в конце все пункты — done. Отметки в плане — не ответ: когда всё сделано, напиши полный итоговый ответ с результатами, а не «план закрыт». На простой вопрос отвечай сразу, без плана.`;
+// Итог после работы с инструментами слишком похож на отписку: «План закрыт…», пара строк вместо отчёта.
+function stubAnswer(text, msg, research) {
+  const t = String(text || "").trim();
+  if (/^[\s*_#>-]*(план|все пункты|всё по плану)[^.\n]{0,40}(закрыт|выполнен|заверш[её]н|готов)/i.test(t) && t.length < 1200) return true;
+  if (research) return t.length < 600;
+  return !!msg.plan?.length && t.length < 200;
+}
 function agentSetup(chat, useBrowser) {
   const folder = folderOf(chat);
   const w = folder?.work ? activeArchive(chat)?.work || null : null;
@@ -2808,7 +2815,9 @@ async function runTool(call, chat, msg) {
   if (call.name === "update_plan" && !folderOf(chat)) {
     msg.plan = (Array.isArray(args.items) ? args.items : []).slice(0, 12).map(i => ({ text: String(i?.text || ""), status: ["todo", "doing", "done"].includes(i?.status) ? i.status : "todo" })).filter(i => i.text);
     const n = msg.plan.filter(i => i.status === "done").length;
-    return done("plan", `План: ${n} из ${msg.plan.length}`, { text: "План показан пользователю. Продолжай работу и обновляй отметки." });
+    return done("plan", `План: ${n} из ${msg.plan.length}`, { text: n === msg.plan.length && n
+      ? "Все пункты отмечены. Это ещё не ответ: пользователь видит только отметки. Теперь напиши полный итоговый ответ — что выяснил и что сделал, с выводами, цифрами и ссылками. Не пиши «план закрыт» и не пересказывай пункты плана."
+      : "План показан пользователю. Продолжай работу и обновляй отметки." });
   }
   if (call.name === "read_page") {
     const url = String(args.url || "").trim();
@@ -3338,6 +3347,15 @@ async function runAgent(chat) {
       add(turn.usage);
       if (turn.usage?.in) chat.ctxIn = turn.usage.in;
       if (!turn.calls.length) {
+        // вместо ответа — отписка вроде «План закрыт: разобрал…»: один раз просим написать настоящий итог
+        if (!folder && !msg.nudged && step > 0 && step < MAX_STEPS - 1 && stubAnswer(turn.content, msg, research)) {
+          msg.nudged = true;
+          convo.push({ role: "assistant", content: turn.content || "" });
+          convo.push({ role: "user", content: "[Приложение] Это не ответ, а отметка о работе. Пользователь не видит того, что ты нашёл и прочитал, — только твой итоговый текст. Напиши полный ответ на его вопрос: выводы, факты, цифры, ссылки на источники, что делать дальше. Если работа на самом деле не закончена — продолжай её инструментами." });
+          if (turn.content.trim()) msg.steps.push({ status: "note", say: true, text: sayText(turn.content), turn: step });
+          msg.content = "";
+          continue;
+        }
         // дополнение пришло, пока модель писала итог, — ответ переписывается уже с ним
         if (S.streams.get(chat.id)?.inbox?.length && step < MAX_STEPS - 1) {
           convo.push({ role: "assistant", content: turn.content || "" });
@@ -3433,7 +3451,7 @@ async function runAgent(chat) {
       try { const r = await workSummary(chat, convo, controller, "Ответ сейчас прервётся, пользователь напишет «продолжай»."); msg.workNote = r.text; msg.content = `${msg.content.trim()}\n\n**Где остановился** (напишите «продолжай», чтобы продолжить с этого места):\n\n${r.text}`.trim(); add(r.usage); st.status = "ok"; st.text = "Сохранил сводку работы — «продолжай» начнёт с этого места"; }
       catch (e) { if (e.name === "AbortError") throw e; st.status = "err"; st.text = "Сводку сохранить не удалось"; }
     }
-    delete msg.wrapUp;
+    delete msg.wrapUp; delete msg.nudged;
     if (!stopped && !research && (!folder || (w && !undoable(msg).length)) && msg.content.trim()) add(await selfCheck(chat, msg, convo.map(apiMsg), controller));
     add(await repairBroken(chat, msg, controller));
     if (!msg.content.trim() && !msg.steps.length) msg.error = "Модель вернула пустой ответ.";
