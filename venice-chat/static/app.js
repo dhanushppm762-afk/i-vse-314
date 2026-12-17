@@ -1526,7 +1526,7 @@ function setResearch(on) {
 function updateResearchBtn() { $("#research").hidden = S.settings.mode !== "chat"; if (S.settings.mode !== "chat" && S.research) setResearch(false); }
 $("#research").addEventListener("click", () => {
   setResearch(!S.research);
-  if (S.research) toast(`Исследование: десятки поисков и чтение источников, несколько минут. Лимит на задачу — $${+S.settings.agentBudget > 0 ? S.settings.agentBudget : 1} (меняется в Настройках)`, 6000);
+  if (S.research) toast(`Исследование: десятки поисков и чтение источников, несколько минут.`, 5000);
   $("#input").focus();
 });
 $("#modes").addEventListener("click", e => {
@@ -1906,7 +1906,6 @@ $("#settingsBtn").onclick = () => {
   $("#setBrowserTool").checked = S.settings.browserTool !== false;
   $("#setShowBrowserRow").hidden = !nativeBrowser;
   $("#setShowBrowser").checked = !!S.settings.showBrowser;
-  $("#setBudget").value = +S.settings.agentBudget > 0 ? S.settings.agentBudget : 1;
   const ex = $("#setExploreModel");
   ex.innerHTML = `<option value="">Та же, что в чате</option>` + (S.models.text || []).filter(m => m.tools !== false)
     .map(m => `<option value="${esc(m.id)}">${esc(m.name)}${typeof m.price === "number" ? ` · $${m.price < 0.01 ? m.price.toFixed(3) : m.price.toFixed(2)}` : ""}</option>`).join("");
@@ -2025,7 +2024,6 @@ $("#setReadLinks").onchange = e => { S.settings.readLinks = e.target.checked; sa
 $("#setBrowserTool").onchange = e => { S.settings.browserTool = e.target.checked; saveSettings(); };
 $("#setShowBrowser").onchange = e => { S.settings.showBrowser = e.target.checked; saveSettings(); };
 $("#setExploreModel").onchange = e => { S.settings.exploreModel = e.target.value || null; saveSettings(); };
-$("#setBudget").onchange = e => { const v = +e.target.value; S.settings.agentBudget = v > 0 ? v : 1; saveSettings(); };
 $("#setSafeMode").onchange = e => { S.settings.safeMode = e.target.checked; saveSettings(); };
 $("#setWatermark").onchange = e => { S.settings.hideWatermark = e.target.checked; saveSettings(); };
 
@@ -2071,7 +2069,7 @@ const RESEARCH_TOOLS = [
   { name: "read_page", description: "Скачать и прочитать страницу, статью или PDF по адресу целиком (текст без оформления). Для источников, найденных через web_search: пересказ поиска короткий, а здесь — полный текст. Несколько страниц можно читать одним шагом. offset — с какого символа читать дальше, если текст не поместился.", parameters: { type: "object", properties: { url: { type: "string", description: "Полный адрес https://…" }, offset: { type: "integer" } }, required: ["url"] } },
 ].map(f => ({ type: "function", function: f }));
 const PAGE_CHARS = 24_000;
-const RESEARCH_STEPS = 50;
+const RESEARCH_STEPS = 150;
 const RESEARCH_RULES = `РЕЖИМ «ИССЛЕДОВАНИЕ». Пользователь просит глубоко исследовать тему и ждёт большой отчёт с источниками, а не быстрый ответ. Работай так:
 1. Пойми задачу. Если тема настолько расплывчата, что от понимания зависит весь отчёт (неясно, для чего это нужно, какой регион, период, бюджет, уровень подробности), — задай 1–3 конкретных вопроса и закончи ответ, ничего не ища. Если всё понятно — не спрашивай, начинай.
 2. План. Разбей тему на 4–8 подвопросов и первым делом покажи их через update_plan; по ходу работы отмечай сделанное.
@@ -3203,8 +3201,8 @@ async function runAgent(chat) {
     const { history, note } = await chatHistory(chat, system, folder ? 0.35 : 0.6, controller, () => { msg.steps.push(compactStep); scheduleUpdate(chat, msg); });
     if (compactStep.status === "run" && msg.steps.includes(compactStep)) { compactStep.status = "ok"; compactStep.text = "Сжал начало переписки в сводку"; }
     const convo = [{ role: "system", content: [system, note].filter(Boolean).join("\n\n") }, ...history];
-    const MAX_STEPS = folder ? 80 : archives.length ? 60 : research ? RESEARCH_STEPS : 30;
-    const budget = folder || archives.length || research ? (+S.settings.agentBudget > 0 ? +S.settings.agentBudget : 1) : Infinity;   // $ на одну задачу
+    const MAX_STEPS = folder ? 300 : archives.length ? 200 : research ? RESEARCH_STEPS : 60;   // только защита от бесконечного круга
+    const budget = Infinity;   // 3.14.5: денежного лимита на задачу больше нет (пользователь попросил убрать)
     const keep = convo.length;   // системный промпт и переписка до задачи — не сжимаются
     const ctxLimit = Math.min(120_000, (findModel("text", chat.model)?.context || 128_000) * 0.6);
     const add = u => {
@@ -3273,7 +3271,7 @@ async function runAgent(chat) {
       }
       for (const st of msg.steps) if (st.turn == null) st.turn = step;
       // исследование: шаги или деньги на исходе — пора писать отчёт по тому, что уже найдено
-      if (research && (step === MAX_STEPS - 4 || (!msg.wrapUp && total.usd >= budget * 0.8))) {
+      if (research && step === MAX_STEPS - 4) {
         msg.wrapUp = true;
         convo.push({ role: "user", content: "[Приложение] Лимит исследования почти исчерпан. Больше не ищи и не читай — сейчас же напиши итоговый отчёт по тому, что уже найдено, по правилам режима «Исследование». Чего не успел выяснить — перечисли в отчёте." });
         msg.steps.push({ status: "note", text: "Лимит исследования на исходе — приложение попросило модель писать отчёт" });
