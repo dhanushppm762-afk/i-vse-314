@@ -1710,6 +1710,7 @@ $("#settingsBtn").onclick = () => {
   $("#setWatermark").checked = S.settings.hideWatermark;
   syncTemp();
   loadKeyInfo();
+  loadProvider2();
   showSettingsTab("general");
   dlg.showModal();
   document.activeElement?.blur(); // без рамки фокуса на первой кнопке
@@ -1753,6 +1754,57 @@ $("#saveKey").onclick = () => {
 };
 $("#setKey").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("#saveKey").click(); } });
 $("#resetKey").onclick = () => submitKey("");
+// Второй AI-сервис (OpenAI-совместимый): ключ хранится в приложении для Mac, модели — в общем списке с id «p2:…»
+const isP2 = id => typeof id === "string" && id.startsWith("p2:");
+async function loadProvider2() {
+  $("#p2Msg").textContent = "";
+  $("#p2Msg").className = "key-msg";
+  $("#p2Key").value = "";
+  try {
+    const p = await api.json("/api/provider");
+    $("#p2Info").innerHTML = p.hasKey && p.base
+      ? `${esc(p.name || "Второй сервис")} <small>· ${esc(p.masked)} · ${esc(p.base)}</small>`
+      : "не подключён";
+    $("#p2Base").value = p.base || "";
+    $("#p2Name").value = p.name || "";
+    const opt = [...$("#p2Preset").options].find(o => o.value && o.value === p.base);
+    $("#p2Preset").value = opt ? opt.value : p.base ? "custom" : "";
+    $("#p2Remove").hidden = !p.hasKey;
+    $("#p2Save").textContent = p.hasKey ? "Сохранить" : "Подключить";
+    $("#p2Field").hidden = false;
+  } catch { $("#p2Field").hidden = true; }
+}
+$("#p2Preset").onchange = e => {
+  const o = e.target.selectedOptions[0];
+  if (!o?.value) return;
+  if (o.value === "custom") { $("#p2Base").value = ""; $("#p2Base").focus(); return; }
+  $("#p2Base").value = o.value;
+  $("#p2Name").value = o.textContent.replace(/\s*\(.*\)$/, "");
+};
+async function submitProvider2(body) {
+  const msg = $("#p2Msg");
+  msg.className = "key-msg";
+  msg.textContent = body.remove ? "Отключаю…" : "Проверяю ключ и загружаю список моделей…";
+  try {
+    const r = await fetch("/api/provider", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    await loadProvider2();
+    msg.textContent = body.remove ? "Второй сервис отключён" : `Подключено: ${j.count} моделей добавлены в список моделей`;
+    loadModels();
+  } catch (e) {
+    msg.className = "key-msg err";
+    msg.textContent = e.message;
+  }
+}
+$("#p2Save").onclick = () => {
+  const base = $("#p2Base").value.trim();
+  if (!base) { $("#p2Msg").className = "key-msg err"; $("#p2Msg").textContent = "Выберите сервис или вставьте адрес его API"; return; }
+  if (!$("#p2Key").value.trim() && $("#p2Remove").hidden) { $("#p2Msg").className = "key-msg err"; $("#p2Msg").textContent = "Вставьте ключ этого сервиса"; return; }
+  submitProvider2({ key: $("#p2Key").value.trim(), base, name: $("#p2Name").value.trim() });
+};
+$("#p2Key").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); $("#p2Save").click(); } });
+$("#p2Remove").onclick = () => submitProvider2({ remove: true });
 $("#setSystem").oninput = e => { S.settings.system = e.target.value; saveSettings(); };
 $("#setUserMemory").oninput = e => { S.settings.userMemory = e.target.value; saveSettings(); };
 $("#setUserMemoryOn").onchange = e => { S.settings.userMemoryOn = e.target.checked; saveSettings(); };
@@ -1814,7 +1866,7 @@ const WEB_RULES = `Для свежих данных (новости, цены, �
 // Отдельный запрос к модели с поиском Venice: она ищет и пересказывает, а агенту возвращается ответ со ссылками
 async function webSearch(chat, query, signal) {
   const body = {
-    model: chat.model, stream: false,
+    model: isP2(chat.model) ? S.defaultModel : chat.model, stream: false,   // поиск есть только у Venice
     messages: [{ role: "system", content: "Найди в интернете ответ на запрос. Ответь сжато, по фактам, с цифрами и датами, на языке запроса. Без вступлений." }, { role: "user", content: query }],
     venice_parameters: { enable_web_search: "on", enable_web_citations: true, include_venice_system_prompt: false },
   };

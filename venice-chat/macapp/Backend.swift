@@ -77,6 +77,14 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
     var customKey: String { (readConfig()["key"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
     var apiKey: String { customKey.isEmpty ? builtinKey : customKey }
 
+    // Второй сервис (OpenAI-совместимый API): ключ, адрес и название в config.json.
+    // Его модели приходят в общий список с приставкой «p2:» в id — по ней /api/chat шлёт запрос туда.
+    static let p2Prefix = "p2:"
+    var key2: String { (readConfig()["key2"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var base2: String { (readConfig()["base2"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+    var name2: String { let n = (readConfig()["name2"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines); return n.isEmpty ? "Второй сервис" : n }
+    var hasProvider2: Bool { !key2.isEmpty && !base2.isEmpty }
+
     private func masked(_ k: String) -> String {
         guard k.count > 10 else { return k.isEmpty ? "" : "••••" }
         return String(k.prefix(6)) + "…" + String(k.suffix(4))
@@ -184,6 +192,8 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
             balance(t)
         case (_, "key"):
             key(t, method: method, body: body)
+        case (_, "provider"):
+            provider(t, method: method, body: body)
         case (_, "chats"), (_, "projects"):
             store(t, method: method, folder: parts[1], id: parts.count > 2 ? parts[2].removingPercentEncoding : nil, body: body)
         case ("POST", "fs") where parts.count == 3:
@@ -214,9 +224,30 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
         task.resume()
     }
 
+    private func provider2Request(_ path: String, method: String = "POST", body: Data? = nil, key: String? = nil, base: String? = nil) -> URLRequest? {
+        guard let url = URL(string: (base ?? base2) + path) else { return nil }
+        var r = URLRequest(url: url)
+        r.httpMethod = method
+        r.httpBody = body
+        r.setValue("Bearer \(key ?? key2)", forHTTPHeaderField: "Authorization")
+        if body != nil { r.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        return r
+    }
+
     private func chat(_ t: WKURLSchemeTask, body: Data) {
-        guard !apiKey.isEmpty else { return fail(t, 401, "Не указан API-ключ Venice. Откройте Настройки.") }
         guard var payload = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return fail(t, 400, "bad json") }
+        if let m = payload["model"] as? String, m.hasPrefix(Self.p2Prefix) {
+            guard hasProvider2 else { return fail(t, 401, "Не указан ключ второго сервиса. Откройте Настройки.") }
+            payload["model"] = String(m.dropFirst(Self.p2Prefix.count))
+            payload.removeValue(forKey: "venice_parameters")   // параметры Venice чужой сервис не понимает
+            let stream = payload["stream"] as? Bool ?? true
+            payload["stream"] = stream
+            if stream && payload["stream_options"] == nil { payload["stream_options"] = ["include_usage": true] }
+            let data = (try? JSONSerialization.data(withJSONObject: payload)) ?? body
+            guard let req = provider2Request("/chat/completions", body: data) else { return fail(t, 400, "Неверный адрес второго сервиса") }
+            return start(t, req)
+        }
+        guard !apiKey.isEmpty else { return fail(t, 401, "Не указан API-ключ Venice. Откройте Настройки.") }
         if payload["model"] == nil { payload["model"] = defaultModel }
         let stream = payload["stream"] as? Bool ?? true
         payload["stream"] = stream
@@ -235,18 +266,73 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
         if let (at, list) = modelsCache[type], Date().timeIntervalSince(at) < 600 { return json(t, 200, list) }
         var req = veniceRequest("/models?type=\(type)", method: "GET")
         if apiKey.isEmpty { req.setValue(nil, forHTTPHeaderField: "Authorization") }
-        URLSession.shared.dataTask(with: req) { [self] data, resp, err in
-            DispatchQueue.main.async { [self] in
-                guard let data, (resp as? HTTPURLResponse)?.statusCode == 200,
-                      let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                      let items = root["data"] as? [[String: Any]] else {
-                    return fail(t, 502, err.map { "Нет связи с Venice: \($0.localizedDescription)" } ?? "Не удалось получить список моделей")
-                }
-                let list = items.compactMap { Self.normalize($0, type: type) }
-                modelsCache[type] = (Date(), list)
-                json(t, 200, list)
+        let group = DispatchGroup()
+        var venice: [[String: Any]]?
+        var veniceErr: String?
+        var extra: [[String: Any]] = []
+        group.enter()
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if let data, (resp as? HTTPURLResponse)?.statusCode == 200,
+               let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+               let items = root["data"] as? [[String: Any]] {
+                venice = items.compactMap { Self.normalize($0, type: type) }
+            } else {
+                veniceErr = err.map { "Нет связи с Venice: \($0.localizedDescription)" } ?? "Не удалось получить список моделей"
             }
+            group.leave()
         }.resume()
+        if type == "text", hasProvider2, let r2 = provider2Request("/models", method: "GET") {
+            let label = name2
+            group.enter()
+            URLSession.shared.dataTask(with: r2) { data, resp, _ in
+                if let data, (resp as? HTTPURLResponse)?.statusCode == 200 { extra = Self.provider2Models(data, label: label) }
+                group.leave()
+            }.resume()
+        }
+        group.notify(queue: .main) { [self] in
+            guard venice != nil || !extra.isEmpty else { return fail(t, 502, veniceErr ?? "Не удалось получить список моделей") }
+            let list = (venice ?? []) + extra
+            if venice != nil { modelsCache[type] = (Date(), list) }
+            json(t, 200, list)
+        }
+    }
+
+    /// Список моделей OpenAI-совместимого сервиса → тот же вид, что у Venice. Цены и возможности берутся,
+    /// если сервис их сообщает (как OpenRouter), иначе инструменты считаются доступными, а цена неизвестной.
+    static func provider2Models(_ data: Data, label: String) -> [[String: Any]] {
+        let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        let items = (root?["data"] as? [[String: Any]]) ?? (root?["models"] as? [[String: Any]]) ?? []
+        let skip = try? NSRegularExpression(pattern: "embed|whisper|tts|dall-e|moderation|rerank|transcri|speech|audio|image-gen|imagen|sora", options: [.caseInsensitive])
+        let num = { (v: Any?) -> Double? in (v as? NSNumber)?.doubleValue ?? (v as? String).flatMap(Double.init) }
+        var out: [[String: Any]] = []
+        for m in items {
+            guard let id = m["id"] as? String, !id.isEmpty else { continue }
+            if let skip, skip.firstMatch(in: id, range: NSRange(id.startIndex..., in: id)) != nil { continue }
+            let arch = m["architecture"] as? [String: Any] ?? [:]
+            let inputs = (arch["input_modalities"] as? [String]) ?? []
+            let params = m["supported_parameters"] as? [String]
+            var item: [String: Any] = [
+                "id": p2Prefix + id,
+                "name": "\((m["name"] as? String) ?? id) · \(label)",
+                "provider": label,
+                "vision": inputs.contains("image"),
+                "reasoning": params?.contains("reasoning") ?? false,
+                "web": false,
+                "tools": params.map { $0.contains("tools") } ?? true,
+                "constraints": [String: Any](),
+                "traits": [Any](),
+            ]
+            if let c = m["context_length"] ?? m["context_window"] { item["context"] = c }
+            let pr = m["pricing"] as? [String: Any] ?? [:]
+            if let i = num(pr["prompt"]), let o = num(pr["completion"]), i >= 0, o >= 0 {
+                item["pricing"] = ["input": ["usd": i * 1e6], "output": ["usd": o * 1e6]]
+                item["price"] = i * 1e6
+            } else {
+                item["pricing"] = [String: Any]()
+            }
+            out.append(item)
+        }
+        return out.sorted { ($0["name"] as? String ?? "") < ($1["name"] as? String ?? "") }
     }
 
     private static func usd(_ v: Any?) -> Double? { (v as? [String: Any])?["usd"] as? Double }
@@ -440,6 +526,51 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
                 var cfg = readConfig(); cfg["key"] = newKey; writeConfig(cfg)
                 modelsCache.removeAll()
                 json(t, 200, ["ok": true])
+            }
+        }.resume()
+    }
+
+    // MARK: второй сервис: /api/provider
+
+    private func provider(_ t: WKURLSchemeTask, method: String, body: Data) {
+        if method == "GET" {
+            return json(t, 200, ["hasKey": !key2.isEmpty, "masked": masked(key2), "base": base2, "name": hasProvider2 ? name2 : ""])
+        }
+        guard method == "POST" else { return fail(t, 405, "Метод не поддерживается") }
+        let obj = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        let trim = { (k: String) in (obj[k] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+        var newKey = trim("key")
+        var base = trim("base")
+        while base.hasSuffix("/") { base.removeLast() }
+        if base.hasSuffix("/chat/completions") { base = String(base.dropLast("/chat/completions".count)) }
+        if base.hasSuffix("/models") { base = String(base.dropLast("/models".count)) }
+        let name = trim("name")
+        if obj["remove"] as? Bool == true {
+            var cfg = readConfig(); for k in ["key2", "base2", "name2"] { cfg.removeValue(forKey: k) }; writeConfig(cfg)
+            modelsCache.removeAll()
+            return json(t, 200, ["ok": true])
+        }
+        if newKey.isEmpty { newKey = key2 }   // поменять только адрес или название, не вставляя ключ заново
+        guard !newKey.isEmpty else { return fail(t, 400, "Вставьте ключ второго сервиса") }
+        guard let u = URL(string: base), let scheme = u.scheme?.lowercased(), let host = u.host?.lowercased(),
+              scheme == "https" || (scheme == "http" && ["localhost", "127.0.0.1"].contains(host)) else {
+            return fail(t, 400, "Нужен адрес API, например https://api.example.com/v1")
+        }
+        guard var req = provider2Request("/models", method: "GET", key: newKey, base: base) else { return fail(t, 400, "Неверный адрес") }
+        req.timeoutInterval = 30
+        URLSession.shared.dataTask(with: req) { [self] data, resp, err in
+            DispatchQueue.main.async { [self] in
+                if let err { return fail(t, 502, "Нет связи с сервисом: \(err.localizedDescription)") }
+                let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 200, let data else {
+                    let hint = code == 404 ? " Похоже, адрес неверный: обычно он кончается на /v1." : code == 401 || code == 403 ? " Сервис не принял ключ." : ""
+                    return fail(t, 400, "Сервис ответил кодом \(code).\(hint)")
+                }
+                let count = Self.provider2Models(data, label: name.isEmpty ? "Второй сервис" : name).count
+                guard count > 0 else { return fail(t, 400, "Сервис ответил, но не прислал ни одной модели для чата") }
+                var cfg = readConfig(); cfg["key2"] = newKey; cfg["base2"] = base; cfg["name2"] = name; writeConfig(cfg)
+                modelsCache.removeAll()
+                json(t, 200, ["ok": true, "count": count])
             }
         }.resume()
     }

@@ -38,6 +38,9 @@ await new Promise(res => setTimeout(res, 1500));
 try { localStorage.setItem("t", "1"); r.localStorage = localStorage.getItem("t") === "1"; } catch (e) { r.localStorage = String(e); }
 r.libs = !!(window.marked && window.hljs && window.katex && window.JSZip && window.pdfjsLib && window.mammoth);
 r.key = await (await fetch("/api/key")).json();
+r.provider = await (await fetch("/api/provider")).json();
+r.providerBadBase = (await fetch("/api/provider", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ key: "sk-x", base: "ftp://x" }) })).status === 400;
+r.p2Settings = !!document.querySelector("#p2Field") && typeof loadProvider2 === "function";
 r.models = (await (await fetch("/api/models")).json()).length;
 r.chats = (await (await fetch("/api/chats")).json()).length;
 r.imageModels = (await (await fetch("/api/models?type=image")).json()).length;
