@@ -282,10 +282,10 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
             group.leave()
         }.resume()
         if type == "text", hasProvider2, let r2 = provider2Request("/models", method: "GET") {
-            let label = name2
+            let label = name2, base = base2
             group.enter()
             URLSession.shared.dataTask(with: r2) { data, resp, _ in
-                if let data, (resp as? HTTPURLResponse)?.statusCode == 200 { extra = Self.provider2Models(data, label: label) }
+                if let data, (resp as? HTTPURLResponse)?.statusCode == 200 { extra = Self.provider2Models(data, label: label, base: base) }
                 group.leave()
             }.resume()
         }
@@ -299,7 +299,8 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
 
     /// Список моделей OpenAI-совместимого сервиса → тот же вид, что у Venice. Цены и возможности берутся,
     /// если сервис их сообщает (как OpenRouter), иначе инструменты считаются доступными, а цена неизвестной.
-    static func provider2Models(_ data: Data, label: String) -> [[String: Any]] {
+    static func provider2Models(_ data: Data, label: String, base: String) -> [[String: Any]] {
+        let silk = base.lowercased().contains("silkcompute")   // Silk: все модели размышляют, reasoning_effort low|high|max, контекст 1M
         let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let items = (root?["data"] as? [[String: Any]]) ?? (root?["models"] as? [[String: Any]]) ?? []
         let skip = try? NSRegularExpression(pattern: "embed|whisper|tts|dall-e|moderation|rerank|transcri|speech|audio|image-gen|imagen|sora", options: [.caseInsensitive])
@@ -316,13 +317,14 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
                 "name": "\((m["name"] as? String) ?? id) · \(label)",
                 "provider": label,
                 "vision": inputs.contains("image"),
-                "reasoning": params?.contains("reasoning") ?? false,
+                "reasoning": silk || (params?.contains("reasoning") ?? false),
                 "web": false,
                 "tools": params.map { $0.contains("tools") } ?? true,
                 "constraints": [String: Any](),
                 "traits": [Any](),
             ]
-            if let c = m["context_length"] ?? m["context_window"] { item["context"] = c }
+            if let c = m["context_length"] ?? m["context_window"] { item["context"] = c } else if silk { item["context"] = 1048576 }
+            if silk { item["effortMax"] = true }
             let pr = m["pricing"] as? [String: Any] ?? [:]
             if let i = num(pr["prompt"]), let o = num(pr["completion"]), i >= 0, o >= 0 {
                 item["pricing"] = ["input": ["usd": i * 1e6], "output": ["usd": o * 1e6]]
@@ -566,7 +568,7 @@ final class Backend: NSObject, WKURLSchemeHandler, URLSessionDataDelegate {
                     let hint = code == 404 ? " Похоже, адрес неверный: обычно он кончается на /v1." : code == 401 || code == 403 ? " Сервис не принял ключ." : ""
                     return fail(t, 400, "Сервис ответил кодом \(code).\(hint)")
                 }
-                let count = Self.provider2Models(data, label: name.isEmpty ? "Второй сервис" : name).count
+                let count = Self.provider2Models(data, label: name.isEmpty ? "Второй сервис" : name, base: base).count
                 guard count > 0 else { return fail(t, 400, "Сервис ответил, но не прислал ни одной модели для чата") }
                 var cfg = readConfig(); cfg["key2"] = newKey; cfg["base2"] = base; cfg["name2"] = name; writeConfig(cfg)
                 modelsCache.removeAll()

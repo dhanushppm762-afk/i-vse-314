@@ -113,7 +113,8 @@ def get_models(kind):
     return models
 
 
-def provider2_models(data, label):
+def provider2_models(data, label, base=""):
+    silk = "silkcompute" in base.lower()  # Silk: все модели размышляют, reasoning_effort low|high|max, контекст 1M
     items = (data.get("data") or data.get("models") or []) if isinstance(data, dict) else []
     out = []
     for m in items:
@@ -123,10 +124,12 @@ def provider2_models(data, label):
         params = m.get("supported_parameters")
         inputs = (m.get("architecture") or {}).get("input_modalities") or []
         item = {"id": P2 + mid, "name": f"{m.get('name') or mid} · {label}", "provider": label,
-                "vision": "image" in inputs, "reasoning": "reasoning" in (params or []), "web": False,
+                "vision": "image" in inputs, "reasoning": silk or "reasoning" in (params or []), "web": False,
                 "tools": "tools" in params if isinstance(params, list) else True,
                 "constraints": {}, "traits": [], "pricing": {}}
-        ctx = m.get("context_length") or m.get("context_window")
+        ctx = m.get("context_length") or m.get("context_window") or (1048576 if silk else None)
+        if silk:
+            item["effortMax"] = True
         if ctx:
             item["context"] = ctx
         pr = m.get("pricing") or {}
@@ -148,7 +151,7 @@ def get_provider2_models():
     if status != 200:
         return []
     try:
-        return provider2_models(json.loads(body), NAME2)
+        return provider2_models(json.loads(body), NAME2, BASE2)
     except ValueError:
         return []
 
