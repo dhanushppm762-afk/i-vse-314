@@ -407,6 +407,13 @@ select.mini:hover { background: var(--hover); color: var(--text); }
 .seg button.on { background: var(--panel); color: var(--text); font-weight: 550; box-shadow: 0 1px 2px rgba(0,0,0,.1); }
 .dlg-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 18px; flex-wrap: wrap; }
 .dlg-head h2 { margin: 0; }
+/* шапка настроек остаётся наверху при прокрутке — крестик всегда под рукой */
+#settings .dlg-head { position: sticky; top: -22px; z-index: 5; background: var(--panel); margin: -22px -24px 18px; padding: 18px 24px 12px; border-bottom: 1px solid transparent; }
+#settings .dlg-head h2 { flex: 1; }
+.dlg-close { flex: none; }
+.dlg-close svg, .u-close svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+#updateCard .u-close { margin-left: auto; width: 26px; height: 26px; }
+#updateCard .u-close svg { width: 14px; height: 14px; }
 dialog { transition: width .15s; }
 dialog.wide { width: min(880px, calc(100vw - 32px)); }
 dialog form { max-height: calc(100vh - 64px); overflow-y: auto; }

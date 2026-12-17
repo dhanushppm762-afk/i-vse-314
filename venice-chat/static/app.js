@@ -4539,7 +4539,7 @@ function showUpdateCard(info) {
   if (!card) { card = document.createElement("div"); card.id = "updateCard"; card.setAttribute("role", "status"); document.body.appendChild(card); }
   const notes = (info.notes || "").trim();
   card.dataset.ver = info.latest;
-  card.innerHTML = `<div class="u-head"><span class="u-dot"></span>Доступно обновление ${esc(info.latest)}</div>
+  card.innerHTML = `<div class="u-head"><span class="u-dot"></span>Доступно обновление ${esc(info.latest)}<button type="button" class="icon-btn u-close" data-act="later" title="Закрыть" aria-label="Закрыть"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
     <div class="u-sub">У вас версия ${esc(info.current)}. Чаты и настройки сохранятся.</div>
     ${notes ? `<details><summary>Что нового</summary><div class="u-notes">${esc(notes)}</div></details>` : ""}
     <div class="u-actions"><button type="button" class="primary" data-act="install">Обновить</button><button type="button" class="btn" data-act="later">Позже</button></div>
