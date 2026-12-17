@@ -1259,6 +1259,8 @@ function renderModelSelect() {
     sel.add(opt);
   }
   setModelSelect(currentModelId());
+  renderModelBtn();
+  if (!$("#modelMenu").hidden) renderModelMenu();
   renderImageOptions();
 }
 
@@ -1267,7 +1269,100 @@ function setModelSelect(id) {
   if (!id) return;
   if (![...sel.options].some(o => o.value === id)) sel.add(new Option(id, id));
   sel.value = id;
+  renderModelBtn();
 }
+
+// ---- Меню выбора модели: модели разложены по сервисам (Venice, второй сервис), с поиском и пометками ----
+const shortCtx = n => !+n ? "" : n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}K`;
+const shortPrice = p => typeof p !== "number" ? "" : `$${p < 0.01 ? p.toFixed(3) : p < 10 ? p.toFixed(2) : Math.round(p)}`;
+// У второго сервиса часто нет красивых названий — делаем из id: «deepseek-v4.1-flash-uncensored» → «DeepSeek V4.1 Flash Uncensored»
+const BRANDS = { deepseek: "DeepSeek", glm: "GLM", gpt: "GPT", qwen: "Qwen", kimi: "Kimi", llama: "Llama", grok: "Grok", gemini: "Gemini", claude: "Claude", mistral: "Mistral", minimax: "MiniMax", hy4: "Hy4", oss: "OSS", vl: "VL", it: "IT" };
+const prettyId = id => id.split("/").pop().split(/[-_ ]+/).filter(Boolean)
+  .map(w => BRANDS[w.toLowerCase()] || (/^[a-z]\d/i.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1))).join(" ");
+const plainName = m => {
+  if (!m.provider) return m.name;
+  const n = m.name.endsWith(" · " + m.provider) ? m.name.slice(0, -(" · " + m.provider).length) : m.name;
+  return n === m.id.replace(/^p2:/, "") ? prettyId(n) : n;
+};
+function renderModelBtn() {
+  const id = $("#model").value;
+  const m = findModel(MODES[S.settings.mode].type, id);
+  $("#modelBtn .mb-name").textContent = m ? plainName(m) : modelName(id) || "Модель";
+  $("#modelBtn").title = m ? `${m.provider || "Venice"} · ${m.id.replace(/^p2:/, "")}` : "Модель";
+  $("#modelBtn").classList.toggle("p2", !!m?.provider);
+}
+function modelGroups(filter) {
+  const list = S.models[MODES[S.settings.mode].type] || [];
+  const q = filter.trim().toLowerCase();
+  const groups = new Map();
+  for (const m of list) {
+    if (q && !`${m.name} ${m.id}`.toLowerCase().includes(q)) continue;
+    const g = m.provider || "Venice";
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(m);
+  }
+  return groups;
+}
+function renderModelMenu() {
+  const menu = $("#modelMenu"), box = $(".mm-list", menu);
+  const cur = $("#model").value, chat = S.settings.mode === "chat";
+  const groups = modelGroups($(".mm-search input", menu).value);
+  const priceHint = chat ? "за 1M токенов на входе" : "за картинку";
+  box.innerHTML = groups.size ? [...groups].map(([g, ms]) => `<div class="mm-group"><div class="mm-head"><span>${esc(g)}</span><small>${ms.length}</small></div>${ms.map(m => `
+    <div class="mm-item${m.id === cur ? " on" : ""}" role="option" data-id="${esc(m.id)}" title="${esc(m.id.replace(/^p2:/, ""))}">
+      <span class="mm-check"><svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg></span>
+      <span class="mm-name">${esc(plainName(m))}</span>
+      <span class="mm-tags">${chat && m.vision ? `<span class="mm-tag" title="Понимает картинки">👁</span>` : ""}${chat && m.reasoning ? `<span class="mm-tag" title="Размышляет перед ответом">думает</span>` : ""}${chat && shortCtx(m.context) ? `<span class="mm-tag" title="Окно контекста">${shortCtx(m.context)}</span>` : ""}${shortPrice(m.price) ? `<span class="mm-price" title="${priceHint}">${shortPrice(m.price)}</span>` : ""}</span>
+    </div>`).join("")}</div>`).join("") : `<div class="mm-empty">Ничего не нашлось</div>`;
+  menu.classList.toggle("one", groups.size < 2);
+  $(".mm-search", menu).hidden = (S.models[MODES[S.settings.mode].type] || []).length < 8;
+}
+function placeModelMenu() {
+  const menu = $("#modelMenu"), r = $("#modelBtn").getBoundingClientRect();
+  const w = Math.min(380, innerWidth - 16);
+  menu.style.width = w + "px";
+  menu.style.left = Math.max(8, Math.min(r.right - w, innerWidth - w - 8)) + "px";
+  const below = innerHeight - r.bottom - 12, above = r.top - 12;
+  const up = above > below;
+  menu.style.maxHeight = Math.min(520, up ? above : below) + "px";
+  menu.style.top = up ? "" : r.bottom + 6 + "px";
+  menu.style.bottom = up ? innerHeight - r.top + 6 + "px" : "";
+}
+function openModelMenu() {
+  const menu = $("#modelMenu");
+  $(".mm-search input", menu).value = "";
+  renderModelMenu();
+  menu.hidden = false;
+  $("#modelBtn").setAttribute("aria-expanded", "true");
+  placeModelMenu();
+  $(".mm-item.on", menu)?.scrollIntoView({ block: "center" });
+  if (!$(".mm-search", menu).hidden) $(".mm-search input", menu).focus();
+}
+function closeModelMenu() { $("#modelMenu").hidden = true; $("#modelBtn").setAttribute("aria-expanded", "false"); }
+function pickModel(id) {
+  closeModelMenu();
+  if (!id || id === $("#model").value) return;
+  setModelSelect(id);
+  $("#model").dispatchEvent(new Event("change"));
+}
+$("#modelBtn").addEventListener("click", e => { e.stopPropagation(); $("#modelMenu").hidden ? openModelMenu() : closeModelMenu(); });
+$("#modelMenu").addEventListener("click", e => { e.stopPropagation(); const it = e.target.closest(".mm-item"); if (it) pickModel(it.dataset.id); });
+$("#modelMenu .mm-search input").addEventListener("input", () => { renderModelMenu(); $(".mm-item", $("#modelMenu"))?.classList.add("hot"); });
+$("#modelMenu").addEventListener("keydown", e => {
+  const items = [...document.querySelectorAll("#modelMenu .mm-item")];
+  let i = items.findIndex(x => x.classList.contains("hot"));
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeModelMenu(); $("#modelBtn").focus(); return; }
+  if (e.key === "Enter") { e.preventDefault(); const it = items[i] || items.find(x => x.classList.contains("on")); if (it) pickModel(it.dataset.id); return; }
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  if (i < 0) i = items.findIndex(x => x.classList.contains("on"));
+  i = Math.max(0, Math.min(items.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)));
+  items.forEach(x => x.classList.remove("hot"));
+  items[i]?.classList.add("hot");
+  items[i]?.scrollIntoView({ block: "nearest" });
+});
+document.addEventListener("click", e => { if (!$("#modelMenu").hidden && !e.target.closest("#modelMenu")) closeModelMenu(); });
+addEventListener("resize", () => { if (!$("#modelMenu").hidden) placeModelMenu(); });
 
 // Пропорции и разрешение — только для картинок и только те, что поддерживает выбранная модель
 function renderImageOptions() {

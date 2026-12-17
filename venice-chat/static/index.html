@@ -91,7 +91,8 @@
             <option value="fast">Думать: быстро</option>
             <option value="deep">Думать: глубоко</option>
           </select>
-          <select id="model" title="Модель"></select>
+          <select id="model" title="Модель" hidden></select>
+          <button type="button" id="modelBtn" class="model-btn" title="Модель" aria-haspopup="listbox"><span class="mb-name"></span><svg viewBox="0 0 24 24"><path d="M8 10l4-4 4 4M8 14l4 4 4-4"/></svg></button>
           <button id="send" class="send" title="Отправить"></button>
         </div>
       </div>
@@ -104,6 +105,7 @@
 <input type="file" id="projectFileInput" multiple hidden>
 <div id="drop"><div>Отпустите, чтобы прикрепить файлы</div></div>
 <div id="toast"></div>
+<div id="modelMenu" hidden role="listbox"><div class="mm-search"><input type="text" placeholder="Найти модель" autocomplete="off" spellcheck="false"></div><div class="mm-list"></div></div>
 <div id="lightbox" hidden><img alt=""><button class="icon-btn lb-close" title="Закрыть (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
 
 <dialog id="settings">
