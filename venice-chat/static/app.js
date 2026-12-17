@@ -390,6 +390,17 @@ function filesHtml(files) {
   }).join("")}</div>`;
 }
 
+const THINK_T = new WeakMap();   // когда ответ начал размышлять (для счётчика секунд)
+// Последняя мысль из потока размышлений — одна строка, без разметки
+function thinkNow(reasoning) {
+  const lines = String(reasoning || "").split(/\n+/).map(l => l.replace(/[*_`#>]+/g, "").replace(/^\s*(?:[-•]|\d+[.)])\s*/, "").trim()).filter(l => l.length > 3);
+  let last = lines[lines.length - 1] || "";
+  if (last.length < 25 && lines.length > 1) last = lines[lines.length - 2] + " " + last;   // строка только началась — показываем и прошлую
+  const parts = (last.match(/[^.!?…]+[.!?…]*\s*/g) || [last]).map(x => x.trim()).filter(Boolean);   // без lookbehind: Safari 15 его не знает
+  let out = parts[parts.length - 1] || last;
+  if (out.length < 30 && parts.length > 1) out = parts[parts.length - 2] + " " + out;
+  return out.length > 170 ? "…" + out.slice(-170) : out;
+}
 function messageNode(m, i) {
   const el = document.createElement("div");
   el.className = "msg " + m.role;
@@ -410,12 +421,17 @@ function messageNode(m, i) {
   if (reasoning) {
     const thinking = live && (thinkingOpen || !content);
     const secs = m.thinkMs ? Math.max(1, Math.round(m.thinkMs / 1000)) : null;
-    const label = thinking ? '<span class="shimmer">Размышляет…</span>' : `Размышления${secs ? ` · ${secs} с` : ""}`;
+    // пока модель думает — секунды и живая строка: о чём она думает прямо сейчас (последняя мысль из потока)
+    const t0 = thinking ? (THINK_T.get(m) || (THINK_T.set(m, Date.now()), Date.now())) : 0;
+    const liveSecs = thinking ? Math.round((Date.now() - t0) / 1000) : 0;
+    const label = thinking ? `<span class="shimmer">Размышляет…</span>${liveSecs >= 2 ? `<span class="think-secs">${liveSecs} с</span>` : ""}` : `Размышления${secs ? ` · ${secs} с` : ""}`;
     html += `<details class="think"${S.openThink.has(m) ? " open" : ""}><summary>${ICON.chevron}${label}</summary><div class="think-body">${esc(reasoning)}</div></details>`;
+    const now = thinking ? thinkNow(reasoning) : "";
+    if (now) html += `<div class="think-live" title="Нажмите «Размышляет…», чтобы видеть все размышления">${esc(now)}</div>`;
   }
   html += stepsHtml;
   if (content) html += `<div class="md">${renderMd(m, content, live)}</div>`;
-  else if (live && !reasoning) html += `<div class="typing"><i></i><i></i><i></i></div>`;
+  else if (live && !reasoning) html += `<div class="typing"><i></i><i></i><i></i>${m.steps?.length ? "" : `<span class="typing-note">${m.research ? "Готовлю план исследования…" : "Модель читает запрос…"}</span>`}</div>`;
   if (m.error) html += `<div class="error-box">${ICON.alert}<div>${esc(m.error)}</div></div>`;
   if (!live && m.steps?.length) html += changesHtml(m);
   if (!live) html += archiveCardHtml(S.chat, i);
@@ -2026,7 +2042,7 @@ const PAGE_CHARS = 24_000;
 const RESEARCH_STEPS = 50;
 const RESEARCH_RULES = `РЕЖИМ «ИССЛЕДОВАНИЕ». Пользователь просит глубоко исследовать тему и ждёт большой отчёт с источниками, а не быстрый ответ. Работай так:
 1. Пойми задачу. Если тема настолько расплывчата, что от понимания зависит весь отчёт (неясно, для чего это нужно, какой регион, период, бюджет, уровень подробности), — задай 1–3 конкретных вопроса и закончи ответ, ничего не ища. Если всё понятно — не спрашивай, начинай.
-2. План. Разбей тему на 4–8 подвопросов и одной короткой фразой назови их перед первыми поисками.
+2. План. Разбей тему на 4–8 подвопросов и первым делом покажи их через update_plan; по ходу работы отмечай сделанное.
 3. Поиск. По каждому подвопросу — несколько web_search с разными формулировками (в том числе на английском, если тема не чисто местная). Вызывай поиски пачками по 3–5 за шаг.
 4. Чтение. Самые важные источники открывай через read_page и читай целиком (тоже пачками по 2–4) — пересказу поиска не доверяй там, где важны цифры, даты и условия. Для нетривиальной темы — не меньше 8 поисков и 5 прочитанных страниц.
 5. Заметки. После каждой пачки чтения одной-двумя фразами запиши главное: факт, цифра, дата — и адрес, откуда это. Старые результаты приложение сокращает, а твои заметки остаются.
@@ -2400,6 +2416,9 @@ function dropOrphanCopies(chat, dropped) {   // копии архивов из �
   }
 }
 
+// План виден пользователю над ответом и в обычном чате (в папке этот же инструмент есть среди FS_TOOLS)
+const PLAN_TOOLS = [{ type: "function", function: { name: "update_plan", description: "Показать пользователю план работы над задачей из нескольких шагов: какие ветки решения ты наметил и что делаешь сейчас. Передавай весь список целиком; по ходу работы вызывай снова, меняя отметки. Для простого вопроса не нужен.", parameters: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { text: { type: "string", description: "Шаг или ветка решения, коротко" }, status: { type: "string", enum: ["todo", "doing", "done"] } }, required: ["text", "status"] } } }, required: ["items"] } } }];
+const PLAN_RULES = `План: если задача требует нескольких шагов или у неё несколько путей решения (исследование, сравнение, большой текст, расчёт из частей, поиск причины ошибки) — первым делом вызови update_plan: 3–7 коротких пунктов, какие ветки решения ты наметил. По ходу работы вызывай update_plan снова и отмечай, что сделано (done) и что делаешь сейчас (doing); в конце все пункты — done. На простой вопрос отвечай сразу, без плана.`;
 function agentSetup(chat, useBrowser) {
   const folder = folderOf(chat);
   const w = folder?.work ? activeArchive(chat)?.work || null : null;
@@ -2408,7 +2427,7 @@ function agentSetup(chat, useBrowser) {
   const archives = archivesFor(chat).filter(a => !w || (a.work !== w && !old.has(a)));
   const fsTools = !folder ? [] : w ? FS_TOOLS.filter(t => t.function.name !== "remember") : FS_TOOLS;
   const media = w?.media ? ARCHIVE_TOOLS.filter(t => ["archive_view_image", "archive_read"].includes(t.function.name)) : [];
-  const tools = [...fsTools, ...WEB_TOOLS, ...(S.settings.userMemoryOn !== false ? MEMORY_TOOLS : []), ...(useBrowser ? BROWSER_TOOLS : []), ...(archives.length ? ARCHIVE_TOOLS : media)];
+  const tools = [...fsTools, ...(folder ? [] : PLAN_TOOLS), ...WEB_TOOLS, ...(S.settings.userMemoryOn !== false ? MEMORY_TOOLS : []), ...(useBrowser ? BROWSER_TOOLS : []), ...(archives.length ? ARCHIVE_TOOLS : media)];
   return { folder, w, archives, tools };
 }
 function archivesForTool(chat, name, args) {   // из активного архива — только картинки, PDF и DOCX (исходные версии)
@@ -2636,6 +2655,11 @@ async function runTool(call, chat, msg) {
       if (e.name === "AbortError") throw e;
       return done("err", `Поиск не удался: ${shortText(e.message, 60)}`, { text: `Ошибка поиска: ${e.message}` });
     }
+  }
+  if (call.name === "update_plan" && !folderOf(chat)) {
+    msg.plan = (Array.isArray(args.items) ? args.items : []).slice(0, 12).map(i => ({ text: String(i?.text || ""), status: ["todo", "doing", "done"].includes(i?.status) ? i.status : "todo" })).filter(i => i.text);
+    const n = msg.plan.filter(i => i.status === "done").length;
+    return done("plan", `План: ${n} из ${msg.plan.length}`, { text: "План показан пользователю. Продолжай работу и обновляй отметки." });
   }
   if (call.name === "read_page") {
     const url = String(args.url || "").trim();
@@ -3134,6 +3158,7 @@ async function runAgent(chat) {
     const system = [await systemPrompt(chat),
       info ? folderRules(folder, info, useBrowser, w) : "",
       WEB_RULES,
+      folder ? "" : PLAN_RULES,
       research ? RESEARCH_RULES : "",
       archives.length ? archiveRules(archives, readOnlyWhy(chat, folder)) : "",
       useBrowser ? AGENT_RULES : "",
