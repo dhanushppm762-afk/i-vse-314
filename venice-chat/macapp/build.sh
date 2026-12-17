@@ -63,15 +63,18 @@ if [ "$MODE" = "release" ]; then
 fi
 
 # Ключ владельца вшивается только в локальную сборку и .dmg — в git и релизы он не попадает
-KEY="$(grep -E '^VENICE_API_KEY=' "$ROOT/.env" 2>/dev/null | head -1 | cut -d= -f2- | tr -d '"'"'"' \r')"
+KEY="$( { grep -E '^VENICE_API_KEY=' "$ROOT/.env" 2>/dev/null || true; } | head -1 | cut -d= -f2- | tr -d '"'"'"' \r')"   # без .env сборка не останавливается
 if [ -n "$KEY" ]; then printf '%s' "$KEY" > "$APP/Contents/Resources/key.txt"; else echo "⚠️  В .env нет ключа — сборка без ключа"; fi
 codesign --force --deep -s - "$APP"
 
 if [ "$MODE" != "dmg" ]; then   # ./build.sh dmg — только .dmg, установленное приложение не трогаем
-  echo "▸ Установка в ~/Applications…"
-  mkdir -p "$HOME/Applications"
-  rm -rf "$HOME/Applications/Venice Chat.app" "$HOME/Applications/$NAME.app"
-  ditto "$APP" "$HOME/Applications/$NAME.app"
+  # ставим туда, где приложение уже лежит (/Applications или ~/Applications), чтобы не было двух копий
+  DEST="$HOME/Applications"
+  [ -d "/Applications/$NAME.app" ] && [ ! -d "$HOME/Applications/$NAME.app" ] && DEST="/Applications"
+  echo "▸ Установка в $DEST…"
+  mkdir -p "$DEST"
+  rm -rf "$DEST/Venice Chat.app" "$DEST/$NAME.app"
+  ditto "$APP" "$DEST/$NAME.app"
 fi
 
 echo "▸ Образ .dmg…"
@@ -83,4 +86,4 @@ DMG="$HOME/Desktop/$NAME.dmg"
 rm -f "$DMG"
 hdiutil create -quiet -volname "$NAME" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 rm -rf "$STAGE"
-echo "✓ Готово: ~/Applications/$NAME.app и $DMG"
+echo "✓ Готово: ${DEST:-$HOME/Applications}/$NAME.app и $DMG"
