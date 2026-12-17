@@ -139,8 +139,11 @@ VENICE_SELFTEST=1 VENICE_EVAL=compare ./VeniceChat   # оценка качест
 («Обновить» / «Позже», «Что нового» = текст релиза). «Обновить» скачивает zip, проверяет bundle id,
 подменяет приложение на месте и перезапускает его. Меню → «Проверить обновления…».
 
-**Как выпустить обновление:** поднять `macapp/VERSION` → `./venice-chat/macapp/build.sh release` →
-создать релиз на GitHub с тегом `v<версия>` и приложить `venice-chat/build/IVSE314-<версия>.zip`.
+**Как выпустить обновление:** поднять `macapp/VERSION` и влить PR в main. Дальше всё делает
+GitHub Actions (`.github/workflows/release.yml`, Mac-сервер `macos-15`): если тега `v<версия>` ещё нет —
+`build.sh release`, проверка архива (версия, bundle id, нет key.txt), релиз с `IVSE314-<версия>.zip`,
+«Что нового» = сообщение коммита. Свой Mac не нужен. Запустить вручную: Actions → «Сборка и релиз» → Run workflow.
+Запасной путь без Actions: `./venice-chat/macapp/build.sh release` и загрузить zip в релиз руками.
 В релизе **нет ключа** — у установленных приложений ключ сохранён в `config.json`.
 
 ## 3. Возможности (что уже сделано)
