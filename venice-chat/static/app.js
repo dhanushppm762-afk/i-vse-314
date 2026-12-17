@@ -1790,7 +1790,7 @@ async function submitProvider2(body) {
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.status);
     await loadProvider2();
-    msg.textContent = body.remove ? "Второй сервис отключён" : `Подключено: ${j.count} моделей добавлены в список моделей`;
+    msg.textContent = body.remove ? "Второй сервис отключён" : `Подключено. Моделей этого сервиса в списке: ${j.count}`;
     loadModels();
   } catch (e) {
     msg.className = "key-msg err";
