@@ -466,6 +466,8 @@ function messageNode(m, i) {
   if (content) html += `<div class="md">${renderMd(m, content, live)}</div>`;
   else if (live && !reasoning) html += `<div class="typing"><i></i><i></i><i></i>${m.steps?.length ? "" : `<span class="typing-note">${m.research ? "Готовлю план исследования…" : "Модель читает запрос…"}</span>`}</div>`;
   if (m.error) html += `<div class="error-box">${ICON.alert}<div>${esc(m.error)}</div></div>`;
+  if (!live && m.halt && i === S.chat.messages.length - 1)
+    html += `<div class="halt-box"><span>${HALT_TEXT[m.halt] || HALT_TEXT.stop}</span><button type="button" class="halt-btn" data-act="continue">${ICON.send || ""}Продолжить</button></div>`;
   if (!live && m.steps?.length) html += changesHtml(m);
   if (!live) html += archiveCardHtml(S.chat, i);
   if (!live) {
@@ -592,6 +594,7 @@ $("#thread").addEventListener("click", e => {
   switch (btn.dataset.act) {
     case "copy": copyText(m.role === "user" ? m.content : splitThink(m).content, btn); break;
     case "retry": retry(); break;
+    case "continue": continueAnswer(); break;
     case "report": saveBlob(new Blob([splitThink(m).content], { type: "text/markdown;charset=utf-8" }), `Исследование — ${(S.chat.title || "отчёт").replace(/[\\/:*?"<>|]+/g, " ").slice(0, 60).trim()}.md`); break;
     case "like": m.rating = m.rating === 1 ? 0 : 1; persist(S.chat); updateMessage(S.chat, m); break;
     case "dislike": {
@@ -702,6 +705,30 @@ function startEdit(el, i) {
     if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); box.querySelector('[data-x="save"]').click(); }
     if (e.key === "Escape") renderThread();
   };
+}
+
+// 3.15.3: ответ оборвался (стоп, ошибка, лимит шагов, обрыв по длине) — под ним кнопка «Продолжить».
+// Отметка m.halt сохраняется вместе с чатом, так что продолжить можно и позже, после перезапуска приложения.
+const HALT_TEXT = {
+  stop: "Ответ остановлен. Можно продолжить с этого места — сейчас или позже.",
+  error: "Ответ прервался из-за ошибки. Можно продолжить с этого места — сейчас или позже.",
+  limit: "Модель остановилась, не закончив работу. Можно продолжить с этого места — сейчас или позже.",
+  cut: "Сервис оборвал ответ по длине. Можно продолжить с этого места.",
+  empty: "Модель сделала шаги, но итог не написала. Можно попросить её закончить.",
+};
+const CONTINUE_TEXT = "Продолжай с того места, где остановился. Уже сделанное не повторяй, доведи задачу до конца и напиши итоговый ответ.";
+async function continueAnswer() {
+  if (S.stream || !S.chat) return;
+  if (reverting(S.chat)) return toast(WAIT_REVERT);
+  const chat = S.chat, last = chat.messages[chat.messages.length - 1];
+  if (last?.role !== "assistant" || !last.halt) return;
+  // продолжать нечего: ни текста, ни шагов — просто отвечаем заново
+  if (!splitThink(last).content.trim() && !(last.steps || []).length) return retry();
+  chat.messages.push({ role: "user", content: CONTINUE_TEXT, ...(last.research ? { research: true } : {}) });
+  renderThread();
+  scrollToBottom(true);
+  persist(chat);
+  respond(chat);
 }
 
 async function retry() {
@@ -1332,6 +1359,7 @@ async function runCompletion(chat) {
         if (json.error) throw new Error(readError(JSON.stringify(json)));
         if (json.usage) { msg.usage = { in: json.usage.prompt_tokens || 0, out: json.usage.completion_tokens || 0, usd: json.cost?.usd ?? null }; chat.ctxIn = msg.usage.in; }
         const delta = json.choices?.[0]?.delta || {};
+        if (json.choices?.[0]?.finish_reason === "length") msg.halt = "cut";
         const r = delta.reasoning_content || delta.reasoning || "";
         if (r) { msg.reasoning += r; if (!thinkStart) thinkStart = Date.now(); }
         if (delta.content) {
@@ -1354,6 +1382,7 @@ async function runCompletion(chat) {
       if (msg.usage.usd === null) { msg.usage.usd = textCost(chat.model, msg.usage.in, msg.usage.out); msg.usage.estimated = true; }
       logUsage({ kind: "text", model: chat.model, inTok: msg.usage.in, outTok: msg.usage.out, usd: msg.usage.usd, estimated: !!msg.usage.estimated });
     }
+    if (msg.error) msg.halt = "error"; else if (controller.signal.aborted && !stream.restart) msg.halt = "stop";
     if (stream.restart) { const i = chat.messages.indexOf(msg); if (i >= 0) chat.messages.splice(i, 1); }
     else if (controller.signal.aborted) S.halted.add(chat.id);
     S.streams.delete(chat.id);
@@ -3229,7 +3258,7 @@ async function agentTurnOnce(chat, msg, convo, controller, tools) {
   const stream = await streamRequest(requestBody(chat, convo.map(apiMsg), tools.length ? { tools, tool_choice: "auto" } : {}), controller);
   const decoder = new TextDecoder();
   const calls = [];
-  let buf = "", content = "", usage = null, reasoning = "";
+  let buf = "", content = "", usage = null, reasoning = "", cut = false;
   try {
   for (;;) {
     let r;
@@ -3248,6 +3277,7 @@ async function agentTurnOnce(chat, msg, convo, controller, tools) {
       if (json.error) throw new Error(readError(JSON.stringify(json)));
       if (json.usage) usage = { in: json.usage.prompt_tokens || 0, out: json.usage.completion_tokens || 0, usd: json.cost?.usd ?? null };
       const delta = json.choices?.[0]?.delta || {};
+      if (json.choices?.[0]?.finish_reason === "length") cut = true;   // сервис оборвал ответ по длине
       const think = delta.reasoning_content || delta.reasoning || "";
       if (think) { reasoning += think; if (msg) msg.reasoning += think; }
       if (delta.content) { content += delta.content; if (msg) msg.content = content; }
@@ -3261,7 +3291,7 @@ async function agentTurnOnce(chat, msg, convo, controller, tools) {
     if (msg) scheduleUpdate(chat, msg);
   }
   } finally { stream.done(); }
-  return { content, reasoning, calls: calls.filter(c => c.name).map((c, i) => ({ ...c, id: c.id || `call_${Date.now()}_${i}` })), usage };
+  return { content, reasoning, calls: calls.filter(c => c.name).map((c, i) => ({ ...c, id: c.id || `call_${Date.now()}_${i}` })), usage, cut };
 }
 
 async function runAgent(chat) {
@@ -3349,6 +3379,7 @@ async function runAgent(chat) {
       add(turn.usage);
       if (turn.usage?.in) chat.ctxIn = turn.usage.in;
       if (!turn.calls.length) {
+        if (turn.cut) msg.halt = "cut"; else delete msg.halt;
         // модель уже написала полный ответ шагом раньше (вместе с отметкой плана), а теперь лишь отписалась —
         // ответом становится тот полный текст, а не отписка
         if (!folder && draft && (stubAnswer(turn.content, msg, research) || turn.content.trim().length < draft.text.length / 3)) {
@@ -3471,9 +3502,12 @@ async function runAgent(chat) {
     if (!stopped && !research && (!folder || (w && !undoable(msg).length)) && msg.content.trim()) add(await selfCheck(chat, msg, convo.map(apiMsg), controller));
     add(await repairBroken(chat, msg, controller));
     if (!msg.content.trim() && !msg.steps.length) msg.error = "Модель вернула пустой ответ.";
+    if (stopped) msg.halt = "limit";
+    else if (!msg.content.trim() && msg.steps.length) msg.halt = "empty";
   } catch (e) {
     if (e.name !== "AbortError") msg.error = e.message;
   } finally {
+    if (msg.error) msg.halt = "error"; else if (controller.signal.aborted) msg.halt = "stop";
     for (const st of msg.steps) S.approvals.get(st)?.(false);
     // фоновые команды этого ответа не оставляем работать после него
     for (const job of msg.jobs || []) fsApi("job", { root: folder?.path, job, stop: true }).catch(() => {});
