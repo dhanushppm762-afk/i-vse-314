@@ -102,7 +102,6 @@ extern "system" {
     fn SetForegroundWindow(w: Handle) -> i32;
     fn IsIconic(w: Handle) -> i32;
     fn SetWindowPos(w: Handle, after: Handle, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
-    fn GetDpiForWindow(w: Handle) -> u32;
     fn MonitorFromWindow(w: Handle, flags: u32) -> Handle;
     fn GetMonitorInfoW(m: Handle, info: *mut MonitorInfo) -> i32;
     fn LoadCursorW(instance: Handle, name: usize) -> Handle;
@@ -135,10 +134,12 @@ extern "system" {
     fn SelectObject(dc: Handle, o: Handle) -> Handle;
     fn DeleteObject(o: Handle) -> i32;
     fn GetFontData(dc: Handle, table: u32, offset: u32, out: *mut u8, len: u32) -> u32;
+    fn GetDeviceCaps(dc: Handle, index: i32) -> i32;
 }
 #[link(name = "kernel32")]
 extern "system" {
     fn GetModuleHandleW(name: Wide) -> Handle;
+    fn GetProcAddress(module: Handle, name: *const u8) -> *mut c_void;
     fn GetDiskFreeSpaceExW(dir: Wide, available: *mut u64, total: *mut u64, free: *mut u64) -> i32;
     fn SetErrorMode(mode: u32) -> u32;
     fn GlobalAlloc(flags: u32, bytes: usize) -> Handle;
@@ -352,7 +353,7 @@ pub fn run() {
         info.size = size_of::<MonitorInfo>() as u32;
         GetMonitorInfoW(MonitorFromWindow(window, 1), &mut info);
         let work = info.work;
-        let scale = fit(GetDpiForWindow(window), work);
+        let scale = fit(window_dpi(window), work);
         let (w, h) = ((WIDTH * scale).round() as i32, (HEIGHT * scale).round() as i32);
         let mut ui = Ui::new(scale);
         ui.tick(0.0);
@@ -382,6 +383,27 @@ pub fn run() {
             }
         }
     }
+}
+
+/// The window's DPI. GetDpiForWindow exists only on Windows 10 1607+, so it is
+/// resolved at run time; on older Windows the system DPI stands in. This keeps the
+/// program from failing to start with "entry point GetDpiForWindow not found".
+unsafe fn window_dpi(window: Handle) -> u32 {
+    let user32 = GetModuleHandleW(wide("user32.dll").as_ptr());
+    if !user32.is_null() {
+        let proc = GetProcAddress(user32, b"GetDpiForWindow\0".as_ptr());
+        if !proc.is_null() {
+            let get: extern "system" fn(Handle) -> u32 = std::mem::transmute(proc);
+            let dpi = get(window);
+            if dpi != 0 {
+                return dpi;
+            }
+        }
+    }
+    let dc = GetDC(null_mut());
+    let dpi = GetDeviceCaps(dc, 88); // LOGPIXELSX
+    ReleaseDC(null_mut(), dc);
+    if dpi > 0 { dpi as u32 } else { 96 }
 }
 
 /// The monitor's scale, reduced if the window would not fit on the screen.

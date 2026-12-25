@@ -17,7 +17,7 @@
     rustup target add x86_64-pc-windows-gnu
     cargo build --release --target x86_64-pc-windows-gnu
 
-Готовый файл — `ModdeckSetup.exe` в папке `release` внутри `target`. Нужна 64-битная Windows 10 (1607) или новее.
+Готовый файл — `ModdeckSetup.exe` в папке `release` внутри `target`. Работает на 64-битной Windows 7 или новее.
 
 ## Где что менять
 
