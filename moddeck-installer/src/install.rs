@@ -1,30 +1,55 @@
-//! PLACEHOLDER. Nothing here touches the disk or the registry: "installation" is a timer.
-//! To make it real, start the work in `Install::start` (on a thread) and report the
-//! actual fraction from `progress`. The interface needs nothing else.
+//! PLACEHOLDER. Nothing here touches the disk or the registry. This build plays a
+//! scripted "installation" that runs for about a hundred seconds — with a long pause
+//! and a burst of speed, like a real one — and then fails at 70%, as a demo of the
+//! error screen. To make it real, start the work on a thread in `Install::start`,
+//! report the true fraction from `progress`, and drop `FAIL_AT`.
 use std::time::Instant;
+
+/// The installation stops with an error once progress reaches this point.
+pub const FAIL_AT: f32 = 0.70;
+
+/// (seconds, progress) along the scripted run. Linear between points, so the flat
+/// stretches read as pauses and the steep ones as bursts. ~105 s to the failure.
+const KEYS: [(f32, f32); 12] = [
+    (0.0, 0.0),
+    (5.0, 0.09),
+    (15.0, 0.18),
+    (24.0, 0.225),
+    (34.0, 0.235), // a long, nearly-stalled stretch: "Preparing files"
+    (50.0, 0.26),
+    (56.0, 0.30),
+    (61.0, 0.52), // a sudden burst
+    (70.0, 0.58),
+    (82.0, 0.63),
+    (96.0, 0.685),
+    (105.0, 0.70),
+];
 
 pub struct Install {
     started: Instant,
-    seconds: f32,
+    speed: f32,
 }
 
 impl Install {
-    /// `folder` is the one the user chose. `seconds` is how long the fake progress takes.
-    pub fn start(folder: &str, seconds: f32) -> Install {
+    pub fn start(folder: &str) -> Install {
         let _ = folder;
-        Install { started: Instant::now(), seconds }
+        // For previewing the flow quickly; left at 1 in normal use.
+        let speed = std::env::var("MODDECK_SPEED").ok().and_then(|v| v.parse().ok()).filter(|v: &f32| *v > 0.0).unwrap_or(1.0);
+        Install { started: Instant::now(), speed }
     }
 
-    /// 0.0 to 1.0, where 1.0 means finished.
+    /// 0.0 to FAIL_AT. The interface stops the run once it reaches FAIL_AT.
     pub fn progress(&self) -> f32 {
-        curve(self.started.elapsed().as_secs_f32() / self.seconds)
+        at(self.started.elapsed().as_secs_f32() * self.speed)
     }
 }
 
-/// Speeds up and slows down a little, like real copying does, but never goes back.
-fn curve(t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    t + 0.024 * (t * std::f32::consts::TAU * 4.0).sin()
+fn at(t: f32) -> f32 {
+    let last = KEYS.len() - 2;
+    let seg = KEYS.windows(2).position(|w| t < w[1].0).unwrap_or(last);
+    let (a, b) = (KEYS[seg], KEYS[seg + 1]);
+    let k = ((t - a.0) / (b.0 - a.0)).clamp(0.0, 1.0);
+    (a.1 + (b.1 - a.1) * k).min(FAIL_AT)
 }
 
 /// The drive root ("C:\") if this is a full path to a folder the program could go into.
@@ -52,10 +77,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn progress_only_moves_forward() {
-        let values: Vec<f32> = (0..=1000).map(|i| curve(i as f32 / 1000.0)).collect();
-        assert!(values.windows(2).all(|v| v[1] >= v[0]));
-        assert!(values[0] == 0.0 && values[999] < 1.0 && curve(5.0) > 0.99999);
+    fn progress_rises_steadily_to_the_failure_point() {
+        let v: Vec<f32> = (0..=1300).map(|i| at(i as f32 * 0.1)).collect();
+        assert!(v.windows(2).all(|w| w[1] >= w[0] - 1e-6), "never goes backward");
+        assert_eq!(v[0], 0.0);
+        assert!((at(105.0) - FAIL_AT).abs() < 1e-6 && at(300.0) == FAIL_AT, "caps at the failure point");
+        assert!(at(10.0) < 0.2 && at(40.0) < 0.26 && at(61.0) > 0.5, "a slow stretch then a burst");
     }
 
     #[test]

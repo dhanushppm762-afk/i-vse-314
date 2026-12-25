@@ -66,10 +66,6 @@ impl Film {
         }
     }
 
-    /// Length of the whole playlist in seconds.
-    pub fn duration(&self) -> f32 {
-        self.clips.iter().map(|c| c.frames).sum::<usize>() as f32 / self.fps
-    }
 
     #[cfg(test)]
     fn count(&self) -> usize {
@@ -149,6 +145,6 @@ mod tests {
             let end = film.clips.get(clip + 1).map_or(FILM.len(), |c| c.start);
             assert_eq!(film.at, end);
         }
-        assert!((50.0..70.0).contains(&film.duration()));
+        assert!(film.count() >= 8);
     }
 }

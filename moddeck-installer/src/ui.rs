@@ -2,7 +2,7 @@
 use crate::film::Film;
 use crate::font::{Fonts, Style, Weight};
 use crate::gfx::{Canvas, Color, Mask, Rect, Scaler};
-use crate::install::{drive_of, Install};
+use crate::install::{drive_of, Install, FAIL_AT};
 use crate::{jpeg, shapes, win};
 
 pub const WIDTH: f32 = 960.0;
@@ -36,6 +36,7 @@ enum Screen {
     Welcome,
     Folder,
     Progress,
+    Failed,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,7 +48,8 @@ enum Id {
     Browse,
     Back,
     Install,
-    Finish,
+    TryAgain,
+    Dismiss,
 }
 
 /// Something only the window can do.
@@ -99,7 +101,7 @@ pub struct Ui {
     pressed: Option<Id>,
     focus: Option<Id>,
     keyboard: bool,
-    hover: [f32; 8],
+    hover: [f32; 9],
     path: Vec<char>,
     caret: usize,
     anchor: usize,
@@ -108,7 +110,8 @@ pub struct Ui {
     free: Option<u64>,
     install: Option<Install>,
     shown_progress: f32,
-    finished_at: Option<f32>,
+    /// When progress first reached the failure point, so the error can follow after a beat.
+    reached_at: Option<f32>,
 }
 
 /// The site's cubic-bezier(.2, .75, .25, 1), close enough to the eye.
@@ -141,7 +144,7 @@ impl Ui {
             pressed: None,
             focus: None,
             keyboard: false,
-            hover: [0.0; 8],
+            hover: [0.0; 9],
             path: Vec::new(),
             caret: 0,
             anchor: 0,
@@ -150,7 +153,7 @@ impl Ui {
             free: None,
             install: None,
             shown_progress: 0.0,
-            finished_at: None,
+            reached_at: None,
         };
         ui.set_path(&win::default_folder());
         ui.set_scale(scale);
@@ -206,10 +209,11 @@ impl Ui {
                 (Id::Back, Rect::new(FIELD.x + FIELD.w - 258.0, 424.0, 100.0, 54.0)),
                 (Id::Install, Rect::new(FIELD.x + FIELD.w - 146.0, 424.0, 146.0, 54.0)),
             ]),
-            Screen::Progress if self.finished_at.is_some() => {
-                all.push((Id::Finish, Rect::new(FILM.x + FILM.w - 126.0, 531.0, 126.0, 48.0)))
-            }
             Screen::Progress => {}
+            Screen::Failed => all.extend([
+                (Id::Dismiss, Rect::new(WIDTH / 2.0 - 8.0 - 118.0, 440.0, 118.0, 54.0)),
+                (Id::TryAgain, Rect::new(WIDTH / 2.0 + 8.0, 440.0, 150.0, 54.0)),
+            ]),
         }
         all
     }
@@ -245,7 +249,10 @@ impl Ui {
             self.path_changed();
         }
         if screen == Screen::Progress {
-            self.install = Some(Install::start(&self.folder(), self.film.duration()));
+            self.install = Some(Install::start(&self.folder()));
+            self.shown_progress = 0.0;
+            self.reached_at = None;
+            self.film.show(0);
         }
     }
 
@@ -255,11 +262,12 @@ impl Ui {
         }
         match id {
             Id::Minimize => return Some(Action::Minimize),
-            Id::Close | Id::Finish => return Some(Action::Close),
+            Id::Close | Id::Dismiss => return Some(Action::Close),
             Id::Browse => return Some(Action::Browse),
             Id::Start => self.go(Screen::Folder),
             Id::Back => self.go(Screen::Welcome),
             Id::Install => self.go(Screen::Progress),
+            Id::TryAgain => self.go(Screen::Folder),
             Id::Field => {}
         }
         None
@@ -322,8 +330,8 @@ impl Ui {
                 let default = match self.screen {
                     Screen::Welcome => Id::Start,
                     Screen::Folder => Id::Install,
-                    Screen::Progress if self.finished_at.is_some() => Id::Finish,
                     Screen::Progress => return None,
+                    Screen::Failed => Id::TryAgain,
                 };
                 return self.activate(self.focus.filter(|&id| id != Id::Field).unwrap_or(default));
             }
@@ -428,9 +436,15 @@ impl Ui {
             if let Some(install) = &self.install {
                 let real = install.progress();
                 self.shown_progress += (real - self.shown_progress) * (1.0 - (-dt * 8.0).exp());
-                if real > 0.9999 && self.finished_at.is_none() {
-                    self.shown_progress = 1.0;
-                    self.finished_at = Some(self.time);
+                if real >= FAIL_AT && self.reached_at.is_none() {
+                    self.reached_at = Some(self.time);
+                }
+                if let Some(at) = self.reached_at {
+                    self.shown_progress = self.shown_progress.max(FAIL_AT);
+                    // Hold at 70% for a beat so the stall is felt, then the error appears.
+                    if self.time - at > 1.2 {
+                        self.go(Screen::Failed);
+                    }
                 }
             }
         }
@@ -550,6 +564,7 @@ impl Ui {
             Screen::Welcome => self.welcome(dy),
             Screen::Folder => self.folder_screen(dy),
             Screen::Progress => self.progress_screen(dy),
+            Screen::Failed => self.failed(dy),
         }
     }
 
@@ -642,11 +657,9 @@ impl Ui {
         self.canvas.image(picture, x, y, w, h, radius, t);
         self.canvas.outline(frame, radius, s.max(1.0), Color(0xffffff24));
 
-        let done = self.finished_at.map_or(0.0, |at| ease((self.time - at) / 0.6));
-        let title = if self.finished_at.is_some() { "Moddeck is ready" } else { "Installing Moddeck" };
-        self.text(style(Weight::Medium, 24.0, -0.036), FILM.x, 552.0 + dy, INK, title);
+        self.text(style(Weight::Medium, 24.0, -0.036), FILM.x, 552.0 + dy, INK, "Installing Moddeck");
 
-        // Caption of the clip that is playing. Copy from the site.
+        // Caption of the clip that is playing. Copied from the site.
         const CAPTIONS: [(&str, &str); 8] = [
             ("Desktop app", "Use all seven mods right inside Moddeck."),
             ("Imagemodd", "Turn a rough sketch into a detailed print."),
@@ -658,36 +671,25 @@ impl Ui {
             ("Learnmodd", "Study with illustrated quizzes and instant feedback."),
         ];
         let (name, about) = CAPTIONS[self.film.clip % CAPTIONS.len()];
-        let fade = t;
         let small = style(Weight::Medium, 14.5, -0.01);
-        let used = self.text(small, FILM.x + 0.5, 575.0 + dy, ACCENT.fade(fade), name);
-        self.text(Style { weight: Weight::Regular, ..small }, FILM.x + used + 9.0, 575.0 + dy, MUTED.fade(fade), about);
+        let used = self.text(small, FILM.x + 0.5, 575.0 + dy, ACCENT.fade(t), name);
+        self.text(Style { weight: Weight::Regular, ..small }, FILM.x + used + 9.0, 575.0 + dy, MUTED.fade(t), about);
 
-        if self.finished_at.is_none() {
-            let st = Style { tabular: true, ..style(Weight::Medium, 34.0, -0.04) };
-            let value = format!("{}%", (self.shown_progress * 100.0).floor().min(99.0));
-            let width = self.width(st, &value);
-            self.text(st, FILM.x + FILM.w - width - 1.0, 571.0 + dy, INK, &value);
-        } else {
-            let alpha = self.canvas.alpha;
-            self.canvas.alpha = alpha * done;
-            self.button(Id::Finish, dy + 8.0 * (1.0 - done), "Finish", true);
-            self.canvas.alpha = alpha;
-        }
-        self.ticks(dy, done);
+        let st = Style { tabular: true, ..style(Weight::Medium, 34.0, -0.04) };
+        let value = format!("{}%", (self.shown_progress * 100.0).floor().min(99.0));
+        let width = self.width(st, &value);
+        self.text(st, FILM.x + FILM.w - width - 1.0, 571.0 + dy, INK, &value);
+        self.ticks(dy);
     }
 
     /// The progress bar: the site's launch meter in a single row.
-    fn ticks(&mut self, dy: f32, done: f32) {
+    fn ticks(&mut self, dy: f32) {
         let s = self.scale;
         let gap = 6.0;
         let w = (FILM.w - gap * (TICKS - 1) as f32) / TICKS as f32;
         let filled = self.shown_progress * TICKS as f32;
-        // A highlight runs along the filled part and rushes through once at the end.
-        let wave = match self.finished_at {
-            Some(at) => (self.time - at) / 0.9 * TICKS as f32 * 1.2,
-            None => (self.time * 0.42).fract() * (filled + 12.0) - 4.0,
-        };
+        // A highlight runs along the filled part.
+        let wave = (self.time * 0.42).fract() * (filled + 12.0) - 4.0;
         for i in 0..TICKS {
             let r = Rect::new((FILM.x + i as f32 * (w + gap)) * s, (594.0 + dy) * s, w * s, 20.0 * s);
             let on = ease(filled - i as f32) * if filled > i as f32 { 1.0 } else { 0.0 };
@@ -695,10 +697,37 @@ impl Ui {
             let shine = near * near * on;
             self.canvas.rounded(r, 4.0 * s, TICK_OFF);
             if on > 0.0 {
-                self.canvas.glow(r, 4.0 * s, 11.0 * s, TICK_GLOW.fade(on * (0.42 + 0.35 * shine + 0.1 * done)));
+                self.canvas.glow(r, 4.0 * s, 11.0 * s, TICK_GLOW.fade(on * (0.42 + 0.35 * shine)));
                 self.canvas.rounded(r, 4.0 * s, TICK_ON.mix(Color(0xf4eeffff), shine).fade(on));
             }
         }
+    }
+
+    fn centered(&mut self, st: Style, y: f32, color: Color, text: &str) {
+        let x = (WIDTH - self.width(st, text)) / 2.0;
+        self.text(st, x, y, color, text);
+    }
+
+    /// The error screen, shown when the install stops at 70%.
+    fn failed(&mut self, dy: f32) {
+        let s = self.scale;
+        let red = Color(0xf05a4dff);
+        self.canvas.mask(&self.glows[0], 0, 0, red.fade(0.05));
+        let d = 84.0;
+        let icon = self.rect(Rect::new(WIDTH / 2.0 - d / 2.0, 150.0 + dy, d, d));
+        self.canvas.glow(icon, icon.h / 2.0, 26.0 * s, red.fade(0.45));
+        self.canvas.rounded(icon, icon.h / 2.0, red);
+        self.canvas.outline(icon, icon.h / 2.0, s.max(1.0), Color(0xffffff3a));
+        let sc = s * 40.0 / 24.0;
+        let gx = WIDTH / 2.0 * s - 12.0 * sc;
+        let gy = (150.0 + dy + d / 2.0) * s - 12.0 * sc;
+        self.canvas.stroke(shapes::CLOSE, gx, gy, sc, 3.2 * s, Color(0xffffffff));
+        self.centered(style(Weight::Medium, 31.0, -0.04), 286.0 + dy, INK, "Installation failed");
+        self.centered(style(Weight::Regular, 17.0, -0.015), 320.0 + dy, MUTED, "Moddeck could not be installed.");
+        self.centered(style(Weight::Regular, 17.0, -0.015), 346.0 + dy, MUTED, "Some files could not be written to the folder you chose.");
+        self.centered(style(Weight::Regular, 14.0, 0.0), 384.0 + dy, Color(0x8c899bff), "Error code: 0x80070643");
+        self.button(Id::Dismiss, dy, "Close", false);
+        self.button(Id::TryAgain, dy, "Try again", true);
     }
 
     fn button(&mut self, id: Id, dy: f32, label: &str, primary: bool) {
@@ -707,7 +736,7 @@ impl Ui {
         let current = self.screen;
         let owner = match id {
             Id::Start => Screen::Welcome,
-            Id::Finish => Screen::Progress,
+            Id::TryAgain | Id::Dismiss => Screen::Failed,
             _ => Screen::Folder,
         };
         self.screen = owner;
